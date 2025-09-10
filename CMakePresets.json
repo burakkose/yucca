@@ -1,0 +1,232 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "23",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_CXX_EXTENSIONS": "OFF"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "Development",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "coverage",
+      "inherits": "base",
+      "displayName": "Coverage",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON",
+        "YUCCA_ENABLE_COVERAGE": "ON"
+      }
+    },
+    {
+      "name": "analyze",
+      "inherits": "base",
+      "displayName": "Static Analysis",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "ON",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "sanitizers",
+      "inherits": "base",
+      "displayName": "Sanitizers",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON",
+        "YUCCA_ENABLE_SANITIZERS": "ON",
+        "YUCCA_SANITIZERS": "undefined"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "Release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "windows-mingw",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-x86_64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "windows-clang",
+      "displayName": "Windows Clang (LLVM-MinGW, host arch)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "toolchainFile": "${sourceDir}/cmake/toolchains/clang-windows.cmake",
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "23",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_CXX_EXTENSIONS": "OFF",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "YUCCA_ENABLE_CLANG_TIDY": "OFF",
+        "YUCCA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "windows-clang-release",
+      "displayName": "Windows Clang (LLVM-MinGW, host arch, Release)",
+      "inherits": "windows-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
+      "name": "windows-analyze",
+      "displayName": "Windows Clang + clang-tidy (host arch)",
+      "inherits": "windows-clang",
+      "cacheVariables": {
+        "YUCCA_ENABLE_CLANG_TIDY": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "windows-ubsan",
+      "displayName": "Windows Clang + UBSan (host arch)",
+      "inherits": "windows-clang",
+      "cacheVariables": {
+        "YUCCA_ENABLE_SANITIZERS": "ON",
+        "YUCCA_SANITIZERS": "undefined"
+      }
+    },
+    {
+      "name": "windows-asan",
+      "displayName": "Windows Clang + AddressSanitizer (host arch)",
+      "inherits": "windows-clang",
+      "cacheVariables": {
+        "YUCCA_ENABLE_SANITIZERS": "ON",
+        "YUCCA_SANITIZERS": "address;undefined"
+      }
+    },
+    {
+      "name": "windows-tsan",
+      "displayName": "Windows Clang + ThreadSanitizer (host arch)",
+      "inherits": "windows-clang",
+      "cacheVariables": {
+        "YUCCA_ENABLE_SANITIZERS": "ON",
+        "YUCCA_SANITIZERS": "thread"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage"
+    },
+    {
+      "name": "analyze",
+      "configurePreset": "analyze"
+    },
+    {
+      "name": "sanitizers",
+      "configurePreset": "sanitizers"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "windows-mingw",
+      "configurePreset": "windows-mingw"
+    },
+    {
+      "name": "windows-clang",
+      "configurePreset": "windows-clang"
+    },
+    {
+      "name": "windows-clang-release",
+      "configurePreset": "windows-clang-release"
+    },
+    {
+      "name": "windows-analyze",
+      "configurePreset": "windows-analyze"
+    },
+    {
+      "name": "windows-ubsan",
+      "configurePreset": "windows-ubsan"
+    },
+    {
+      "name": "windows-asan",
+      "configurePreset": "windows-asan"
+    },
+    {
+      "name": "windows-tsan",
+      "configurePreset": "windows-tsan"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sanitizers",
+      "configurePreset": "sanitizers",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
