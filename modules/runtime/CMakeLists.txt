@@ -1,0 +1,25 @@
+yucca_add_module(
+    NAME runtime
+    SOURCES
+        src/config_loader.cpp
+        src/controller_support.cpp
+    PUBLIC_HEADERS
+        include/yucca/runtime/config_loader.hpp
+        include/yucca/runtime/controller.hpp
+        include/yucca/runtime/controller.inl
+        include/yucca/runtime/controller_support.hpp
+        include/yucca/runtime/detail/controller_commands.inl
+        include/yucca/runtime/detail/controller_config.inl
+        include/yucca/runtime/detail/controller_diagnostics.inl
+        include/yucca/runtime/detail/controller_events.inl
+        include/yucca/runtime/detail/controller_focus.inl
+        include/yucca/runtime/detail/controller_layout.inl
+        include/yucca/runtime/detail/controller_lifecycle.inl
+        include/yucca/runtime/detail/controller_reconcile.inl
+        include/yucca/runtime/detail/controller_workspace_sync.inl
+    LINK_LIBRARIES
+        yucca::config
+        yucca::core
+        yucca::ipc
+        yucca::platform
+)
