@@ -1,0 +1,231 @@
+#include "yucca/core/classification.hpp"
+
+#include <bit>
+#include <cstdint>
+#include <string_view>
+
+#include "test_support.hpp"
+
+using namespace yucca::core;
+
+namespace
+{
+
+[[nodiscard]] WindowFacts normal_window()
+{
+    return WindowFacts{
+        .visible = true,
+        .alt_tab_window = true,
+        .process_name = "WindowsTerminal.exe",
+        .class_name = "ApplicationFrameWindow",
+        .title = "Terminal",
+    };
+}
+
+} // namespace
+
+YUCCA_TEST(classifier_manages_normal_top_level_windows_as_tiled)
+{
+    const auto decision = classify_window(normal_window());
+    YUCCA_EXPECT_EQ(decision.disposition, WindowDisposition::managed_tiled);
+    YUCCA_EXPECT_EQ(disposition_name(decision.disposition), std::string_view{"managed_tiled"});
+}
+
+YUCCA_TEST(classifier_ignores_shell_invisible_child_and_no_activate_windows)
+{
+    auto shell = normal_window();
+    shell.class_name = "Shell_TrayWnd";
+    YUCCA_EXPECT_EQ(classify_window(shell).disposition, WindowDisposition::ignored);
+
+    auto invisible = normal_window();
+    invisible.visible = false;
+    YUCCA_EXPECT_EQ(classify_window(invisible).disposition, WindowDisposition::ignored);
+
+    auto no_activate = normal_window();
+    no_activate.no_activate = true;
+    YUCCA_EXPECT_EQ(classify_window(no_activate).disposition, WindowDisposition::ignored);
+
+    auto child = normal_window();
+    child.has_parent = true;
+    YUCCA_EXPECT_EQ(classify_window(child).disposition, WindowDisposition::ignored);
+
+    auto popup = normal_window();
+    popup.alt_tab_window = false;
+    YUCCA_EXPECT_EQ(classify_window(popup).disposition, WindowDisposition::ignored);
+
+    auto core_window = normal_window();
+    core_window.process_name = "SystemSettings.exe";
+    core_window.class_name = "Windows.UI.Core.CoreWindow";
+    YUCCA_EXPECT_EQ(classify_window(core_window).disposition, WindowDisposition::ignored);
+
+    auto task_manager = normal_window();
+    task_manager.process_name = "Taskmgr.exe";
+    task_manager.class_name = "TaskManagerWindow";
+    YUCCA_EXPECT_EQ(classify_window(task_manager).disposition, WindowDisposition::ignored);
+
+    auto snipping_tool = normal_window();
+    snipping_tool.process_name = "SnippingTool.exe";
+    snipping_tool.class_name = "Microsoft.UI.Content.DesktopChildSiteBridge";
+    snipping_tool.title = "Snipping Tool";
+    YUCCA_EXPECT_EQ(classify_window(snipping_tool).disposition, WindowDisposition::ignored);
+
+    auto snip_and_sketch = normal_window();
+    snip_and_sketch.process_name = "ScreenClippingHost.exe";
+    snip_and_sketch.class_name = "ScreenClippingHostWindow";
+    snip_and_sketch.title = "Snip & Sketch";
+    YUCCA_EXPECT_EQ(classify_window(snip_and_sketch).disposition, WindowDisposition::ignored);
+}
+
+YUCCA_TEST(classifier_defers_unstable_window_metadata)
+{
+    auto cloaked = normal_window();
+    cloaked.cloaked = true;
+    YUCCA_EXPECT_EQ(classify_window(cloaked).disposition, WindowDisposition::pending);
+
+    auto minimized = normal_window();
+    minimized.minimized = true;
+    YUCCA_EXPECT_EQ(classify_window(minimized).disposition, WindowDisposition::pending);
+
+    auto untitled = normal_window();
+    untitled.title.clear();
+    YUCCA_EXPECT_EQ(classify_window(untitled).disposition, WindowDisposition::pending);
+}
+
+YUCCA_TEST(classifier_floats_transient_windows)
+{
+    auto owned = normal_window();
+    owned.has_owner = true;
+    YUCCA_EXPECT_EQ(classify_window(owned).disposition, WindowDisposition::managed_floating);
+
+    auto tool = normal_window();
+    tool.tool_window = true;
+    YUCCA_EXPECT_EQ(classify_window(tool).disposition, WindowDisposition::managed_floating);
+    YUCCA_EXPECT_EQ(disposition_name(WindowDisposition::ignored), std::string_view{"ignored"});
+    YUCCA_EXPECT_EQ(disposition_name(WindowDisposition::pending), std::string_view{"pending"});
+    YUCCA_EXPECT_EQ(
+        disposition_name(WindowDisposition::managed_floating),
+        std::string_view{"managed_floating"}
+    );
+}
+
+YUCCA_TEST(classifier_names_unknown_diagnostic_values_safely)
+{
+    const auto unknown = std::bit_cast<WindowDisposition>(std::uint8_t{255});
+    YUCCA_EXPECT_EQ(disposition_name(unknown), std::string_view{"unknown"});
+}
+
+YUCCA_TEST(classifier_ignores_teams_sharing_control_bar_overlay)
+{
+    // Real-session reproduction: starting a screen-share in Microsoft
+    // Teams spawns a small toolbar Teams positions itself across the
+    // top of the screen. Its class name (`TeamsWebView`) is the same
+    // as every other Teams top-level window, so a class-only rule
+    // would either kill the whole app or catch nothing. The signature
+    // matcher pairs the process name with a title prefix to single
+    // out the overlay without disturbing the rest of Teams.
+    auto sharing_bar = normal_window();
+    sharing_bar.process_name = "ms-teams.exe";
+    sharing_bar.class_name = "TeamsWebView";
+    sharing_bar.title = "Sharing control bar | Microsoft Teams";
+    YUCCA_EXPECT_EQ(classify_window(sharing_bar).disposition, WindowDisposition::ignored);
+
+    // Teams' main app window uses the same class name but a totally
+    // different title; it must still tile.
+    auto main_window = normal_window();
+    main_window.process_name = "ms-teams.exe";
+    main_window.class_name = "TeamsWebView";
+    main_window.title = "Microsoft Teams";
+    YUCCA_EXPECT_EQ(classify_window(main_window).disposition, WindowDisposition::managed_tiled);
+}
+
+YUCCA_TEST(classifier_ignores_teams_topmost_caption_less_popup_overlay)
+{
+    // Catches the Sharing control bar at FIRST classification, BEFORE
+    // Microsoft Teams renames the HWND's title into the
+    // `"Sharing control bar | Microsoft Teams"` signature. The toolbar
+    // is created with a neutral title (just `"Microsoft Teams"`) and
+    // renamed a few ticks later; relying on the title alone produces
+    // a brief visible flash of the toolbar being tiled. The style-
+    // based catch closes that gap by recognising the
+    // `(ms-teams.exe, topmost, no caption)` shape, which legitimate
+    // top-level Teams windows do not have.
+    auto pre_rename_bar = normal_window();
+    pre_rename_bar.process_name = "ms-teams.exe";
+    pre_rename_bar.class_name = "TeamsWebView";
+    pre_rename_bar.title = "Microsoft Teams";
+    pre_rename_bar.topmost = true;
+    pre_rename_bar.caption = false;
+    YUCCA_EXPECT_EQ(classify_window(pre_rename_bar).disposition, WindowDisposition::ignored);
+
+    // Same process, same title, but the OS reports a caption -- this
+    // is a regular Teams top-level window (meeting, calendar, chat,
+    // or the main app) and must still tile.
+    auto regular = normal_window();
+    regular.process_name = "ms-teams.exe";
+    regular.class_name = "TeamsWebView";
+    regular.title = "Microsoft Teams";
+    regular.topmost = false;
+    regular.caption = true;
+    YUCCA_EXPECT_EQ(classify_window(regular).disposition, WindowDisposition::managed_tiled);
+
+    // The style-based catch is process-scoped: a borderless topmost
+    // popup from some OTHER process (e.g. a tiling-friendly game
+    // launcher that legitimately renders without a caption) must NOT
+    // be caught -- the rule is opt-in per known host app, not a
+    // blanket "no caption-less topmost popups."
+    auto other_process = normal_window();
+    other_process.process_name = "OtherApp.exe";
+    other_process.class_name = "OtherAppClass";
+    other_process.title = "Other App";
+    other_process.topmost = true;
+    other_process.caption = false;
+    YUCCA_EXPECT_EQ(classify_window(other_process).disposition, WindowDisposition::managed_tiled);
+}
+
+YUCCA_TEST(classifier_floats_classic_outlook_reminder_form_by_class)
+{
+    // Classic Outlook opens its reminders pop-up as an independent
+    // top-level window (no owner) so the default classifier would
+    // otherwise tile it. The dedicated `RctrlReminderForm` class is
+    // private to the reminder form -- not shared with the Outlook
+    // main window -- so a class-only match is safe and language-
+    // agnostic.
+    auto reminder = normal_window();
+    reminder.process_name = "OUTLOOK.EXE";
+    reminder.class_name = "RctrlReminderForm";
+    reminder.title = "1 Reminder(s)";
+    YUCCA_EXPECT_EQ(classify_window(reminder).disposition, WindowDisposition::managed_floating);
+
+    // Outlook's main window has a different class and must still
+    // tile -- the floating-class rule must not over-match.
+    auto main_window = normal_window();
+    main_window.process_name = "OUTLOOK.EXE";
+    main_window.class_name = "rctrl_renwnd32";
+    main_window.title = "Inbox - user@example.com - Outlook";
+    YUCCA_EXPECT_EQ(classify_window(main_window).disposition, WindowDisposition::managed_tiled);
+}
+
+YUCCA_TEST(classifier_floats_outlook_reminder_by_process_title_signature)
+{
+    // Belt-and-suspenders catch for builds that rename the class.
+    // The signature matches classic Outlook (`outlook.exe`) and new
+    // Outlook (`olk.exe`) reminder pop-ups by title prefix.
+    auto classic = normal_window();
+    classic.process_name = "outlook.exe";
+    classic.class_name = "WindowsForms10.Window.8.app.0.abcdef_r6_ad1";
+    classic.title = "Reminder";
+    YUCCA_EXPECT_EQ(classify_window(classic).disposition, WindowDisposition::managed_floating);
+
+    auto monarch = normal_window();
+    monarch.process_name = "olk.exe";
+    monarch.class_name = "Win32 reminder";
+    monarch.title = "Reminders - 2";
+    YUCCA_EXPECT_EQ(classify_window(monarch).disposition, WindowDisposition::managed_floating);
+
+    // Same title prefix but a different process must not be caught.
+    auto unrelated = normal_window();
+    unrelated.process_name = "Notepad.exe";
+    unrelated.class_name = "Notepad";
+    unrelated.title = "Reminder.txt";
+    YUCCA_EXPECT_EQ(classify_window(unrelated).disposition, WindowDisposition::managed_tiled);
+}
