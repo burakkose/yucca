@@ -1,0 +1,170 @@
+# Yucca example config
+#
+# Drop this file at one of the paths Yucca searches:
+#   - %APPDATA%\yucca\config         (Windows recommended)
+#   - %USERPROFILE%\.config\yucca\config
+#   - %XDG_CONFIG_HOME%\yucca\config
+#   - ~/.config/yucca/config
+#
+# Or load it explicitly:
+#   yucca.exe --config "C:\path\to\this\config"
+#
+# Full grammar reference: docs/sway_compatibility.md
+# Yucca accepts a subset of the Sway/i3 / i3 config grammar and rejects
+# unsupported directives loudly instead of silently ignoring them.
+
+# --- modifier ---------------------------------------------------------------
+
+# Mod1 = Left Alt. Mod4 = Win is intentionally not the default because
+# the Windows shell owns most Win+letter / Win+number shortcuts and
+# overriding them would need a low-level keyboard hook.
+set $mod Mod1
+
+# --- terminal + program launchers -------------------------------------------
+
+bindsym $mod+Return exec your-terminal
+
+# --- window control ---------------------------------------------------------
+
+bindsym $mod+Shift+q kill
+bindsym $mod+Ctrl+Shift+c reload
+bindsym $mod+Ctrl+Shift+r reload
+
+# --- focus ------------------------------------------------------------------
+
+# Arrows (Sway/i3 default) plus vim-style h/j/k/l (matches glazewm and
+# komorebi). Both sets are bound so muscle memory carries over.
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+
+# --- move -------------------------------------------------------------------
+
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+
+# --- splits and layout ------------------------------------------------------
+
+# Sway/i3 uses $mod+h for split h, but $mod+h is now focus left; horizontal
+# split lives on $mod+b like glazewm does.
+bindsym $mod+b split h
+bindsym $mod+v split v
+bindsym $mod+e layout splith
+bindsym $mod+w layout tabbed
+bindsym $mod+s layout stacked
+bindsym $mod+f fullscreen toggle
+
+# --- resize mode ------------------------------------------------------------
+
+mode "resize" {
+    bindsym Left resize shrink width 10 px
+    bindsym Down resize shrink height 10 px
+    bindsym Up resize grow height 10 px
+    bindsym Right resize grow width 10 px
+    bindsym h resize shrink width 10 px
+    bindsym j resize shrink height 10 px
+    bindsym k resize grow height 10 px
+    bindsym l resize grow width 10 px
+    bindsym Return mode default
+    bindsym Escape mode default
+}
+
+bindsym $mod+Shift+r mode "resize"
+
+# --- workspaces -------------------------------------------------------------
+
+set $ws1 1:Main
+set $ws2 2:Internet
+set $ws3 3:Code
+set $ws4 4:Doc
+set $ws5 5:Work
+set $ws6 6:Other
+
+bindsym $mod+Ctrl+Left workspace prev
+bindsym $mod+Ctrl+Right workspace next
+
+bindsym $mod+1 workspace $ws1
+bindsym $mod+2 workspace $ws2
+bindsym $mod+3 workspace $ws3
+bindsym $mod+4 workspace $ws4
+bindsym $mod+5 workspace $ws5
+bindsym $mod+6 workspace $ws6
+
+bindsym $mod+Shift+1 move container to workspace $ws1
+bindsym $mod+Shift+2 move container to workspace $ws2
+bindsym $mod+Shift+3 move container to workspace $ws3
+bindsym $mod+Shift+4 move container to workspace $ws4
+bindsym $mod+Shift+5 move container to workspace $ws5
+bindsym $mod+Shift+6 move container to workspace $ws6
+
+# --- per-app overrides (`for_window`) ---------------------------------------
+#
+# `for_window [criteria] <action>` runs `<action>` against every window
+# whose facts match `[criteria]`. The criteria fields supported:
+#
+#   title="<regex>"      window's WM title (regex, anchored implicitly)
+#   class="<regex>"      window class name (Win32 `GetClassNameW`)
+#   instance="<regex>"   alias for `class` (i3-style)
+#   app_id="<regex>"     alias for `class` (Sway/i3-style)
+#   exe="<regex>"        process executable name (case-insensitive)
+#
+# Supported actions: `floating enable|disable|toggle`,
+# `border normal|none|pixel [<px>]`, `move container to workspace <name>`.
+#
+# `floating enable` is the right tool for "app Yucca keeps mangling".
+# The window stays under engine management (still tracked, still
+# move/focus/marks/destroy bindings) but is NOT placed into the tile
+# grid -- it floats at the position the app chose. Use this for:
+#
+#   - Screenshot tools whose capture coordinates break when tiled.
+#   - Reminder / notification pop-ups (Outlook, Teams toast, ...).
+#   - File-picker dialogs that some apps spawn at a specific size.
+#   - Anything that "looks tiny" when forced into a tile (PiP players).
+#
+# Examples (uncomment and edit to taste):
+#
+# for_window [exe="(?i)SnippingTool\.exe"] floating enable
+# for_window [exe="(?i)ScreenClippingHost\.exe"] floating enable
+# for_window [class="RctrlReminderForm"] floating enable
+# for_window [exe="(?i)olk\.exe" title="^Reminders"] floating enable
+# for_window [class="MozillaDialogClass"] floating enable
+# for_window [title="^Picture-in-Picture$"] floating enable
+
+# --- chrome and borders -----------------------------------------------------
+#
+# `default_border pixel 2` strips every managed window's native title bar and
+# resizable frame, replacing it with Yucca's 2 px focus indicator. Apps that
+# paint their own non-client area may render oddly with the chrome stripped;
+# Yucca auto-skips them. Opt back in explicitly with
+# `for_window [class="..."] border pixel <N>`.
+
+default_border pixel 2
+
+# Sway/i3 syntax: client.focused <border> <bg> <text> <indicator> [<child_border>]
+# Yucca only renders the focus rectangle (Sway/i3's `child_border` -- the last
+# color), so the four mandatory colors are accepted for grammar compatibility
+# but only the last one affects the visible indicator. Omit the fifth color
+# and Yucca falls back to the first (`border`) so 4-color themes work too.
+# Defaults to red (#ff0000) when this directive is absent.
+
+client.focused #f9e2af #1e1e2e #11111b #f9e2af #f9e2af
+
+# --- gaps -------------------------------------------------------------------
+
+gaps inner 8
+gaps outer 4
+
+# --- exit -------------------------------------------------------------------
+
+bindsym $mod+Ctrl+Shift+x exit
