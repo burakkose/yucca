@@ -1,0 +1,45 @@
+name: Sway/i3 grammar gap
+description: A Sway/i3 config directive Yucca should accept but doesn't (or parses but does nothing).
+title: "[grammar] "
+labels: ["grammar", "sway-compat"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Yucca targets **config-grammar compatibility** with Sway/i3, not
+        behavior parity. Use this template only for directives that fail
+        to parse or get silently dropped. For "Yucca behaves differently
+        from Sway/i3 even though both accept the same config", open a
+        regular bug report instead.
+  - type: input
+    id: directive
+    attributes:
+      label: Directive
+      description: The Sway/i3 directive in question, including any criteria.
+      placeholder: 'for_window [class="Firefox"] sticky enable'
+    validations:
+      required: true
+  - type: textarea
+    id: sway-docs
+    attributes:
+      label: Sway/i3 documentation link
+      description: A link to the Sway/i3 manpage or wiki entry that defines this directive.
+      placeholder: "https://i3wm.org/docs/userguide.html#assign_workspace"
+    validations:
+      required: true
+  - type: dropdown
+    id: failure-mode
+    attributes:
+      label: How does it fail today
+      options:
+        - "Parser rejects it"
+        - "Parses but no effect at runtime"
+        - "Parses with wrong effect"
+        - "Other"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What you expected, what you got, and (for parse errors) the exact error message.

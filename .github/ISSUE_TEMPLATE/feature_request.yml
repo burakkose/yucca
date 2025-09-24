@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a new capability or improvement.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that Yucca doesn't currently let you do? Focus on the user-facing problem, not a specific implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: One concrete way to solve it. A config snippet, a CLI invocation, or a sketch of the new behaviour.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Other workarounds you tried or rejected, and why.

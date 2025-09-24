@@ -1,0 +1,61 @@
+name: Bug report
+description: Report unexpected behaviour in the daemon, yuccactl, or config parsing.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please check existing
+        issues first so we don't track duplicates.
+
+        For security-sensitive issues, please use the private process in
+        [`SECURITY.md`](https://github.com/burakkose/Yucca/blob/main/SECURITY.md)
+        instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Yucca version
+      description: Output of `yucca --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows-build
+    attributes:
+      label: Windows build
+      description: Output of `winver` or `[System.Environment]::OSVersion.Version`.
+      placeholder: "Windows 11 23H2 (22631.xxxx) ARM64"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: A clear description of what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps that reliably trigger the bug.
+      placeholder: |
+        1. Start the daemon with this config: ...
+        2. Open these applications: ...
+        3. Press these hotkeys: ...
+        4. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Minimal config (if relevant)
+      description: The smallest config that still reproduces the issue. Paste inline; no need to attach a file.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Daemon stderr (if relevant)
+      description: Any output from the daemon at the time of the bug. `yuccactl tree` output is useful for layout bugs.
+      render: text
