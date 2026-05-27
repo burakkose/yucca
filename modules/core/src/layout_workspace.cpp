@@ -100,6 +100,7 @@ std::size_t LayoutEngine::ensure_workspace_index(std::string_view name)
             .split_axis = Axis::horizontal,
             .windows = {},
             .focused_window = std::nullopt,
+            .workspace_fullscreen_window = std::nullopt,
             .focus_stack = {},
         }
     );

@@ -19,6 +19,7 @@ LayoutEngine::LayoutEngine(Rect work_area) :
         .split_axis = Axis::horizontal,
         .windows = {},
         .focused_window = std::nullopt,
+        .workspace_fullscreen_window = std::nullopt,
         .focus_stack = {},
     }},
     m_workspace_trees{std::nullopt}, m_focused_scope_anchors{std::nullopt},
