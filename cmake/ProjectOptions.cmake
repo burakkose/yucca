@@ -197,6 +197,20 @@ function(yucca_apply_project_defaults target)
         )
     endif()
 
+    # The LLVM-MinGW CRT/libc++/libunwind static archives carry DWARF debug
+    # sections that the linker embeds even in Release builds, accounting for
+    # ~63 KB of bloat per executable (verified via `llvm-size --format=sysv`).
+    # `--strip-debug` removes those DWARF sections at link time but keeps the
+    # COFF symbol table, so post-mortem tools (`nm`, `addr2line`) still work.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU"
+       AND yucca_target_type STREQUAL "EXECUTABLE")
+        target_link_options(
+            ${target}
+            ${yucca_link_scope}
+                $<$<CONFIG:Release>:LINKER:--strip-debug>
+        )
+    endif()
+
     if(YUCCA_WARNINGS_AS_ERRORS)
         target_compile_options(${target} ${yucca_compile_scope} -Werror)
     endif()
