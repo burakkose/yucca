@@ -335,6 +335,8 @@ public:
                 .pending_workspace_confirmation = std::nullopt,
                 .message = {},
                 .inactive_windows = {},
+                .failed_window_moves = {},
+                .moved_window_handles = {},
             };
         }
 
@@ -356,6 +358,8 @@ public:
                 .pending_workspace_confirmation = std::nullopt,
                 .message = "Windows Virtual Desktop workspace mapping failed",
                 .inactive_windows = {},
+                .failed_window_moves = {},
+                .moved_window_handles = {},
             };
         }
 
@@ -378,6 +382,8 @@ public:
                 .pending_workspace_confirmation = std::nullopt,
                 .message = "no active workspace in native desktop sync",
                 .inactive_windows = {},
+                .failed_window_moves = {},
+                .moved_window_handles = {},
             };
         }
 
@@ -395,6 +401,8 @@ public:
                 .pending_workspace_confirmation = std::nullopt,
                 .message = "active workspace has no mapped Windows Virtual Desktop",
                 .inactive_windows = {},
+                .failed_window_moves = {},
+                .moved_window_handles = {},
             };
         }
 
@@ -405,6 +413,8 @@ public:
             .pending_workspace_confirmation = std::nullopt,
             .message = {},
             .inactive_windows = {},
+            .failed_window_moves = {},
+            .moved_window_handles = {},
         };
         const bool active_workspace_changed =
             !m_last_activated_workspace || *m_last_activated_workspace != active_workspace->name;
@@ -483,6 +493,8 @@ public:
                     .pending_workspace_confirmation = std::nullopt,
                     .message = "Windows Virtual Desktop switch failed",
                     .inactive_windows = {},
+                    .failed_window_moves = {},
+                    .moved_window_handles = {},
                 };
             }
             m_last_activated_workspace = active_workspace->name;

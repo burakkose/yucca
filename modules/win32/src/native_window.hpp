@@ -419,6 +419,24 @@ public:
             };
         }
 
+        // Echo suppression: if the OS already considers this window the
+        // foreground (which happens whenever focus() runs in response
+        // to our own EVENT_SYSTEM_FOREGROUND hook firing after the
+        // previous SetForegroundWindow), do nothing. Reissuing the
+        // foreground call here would re-trigger the hook, which would
+        // re-enqueue WindowFocusedEvent, which would call back into
+        // focus(), ad infinitum. Each loop iteration also synthesizes
+        // an Alt tap (see below), so a runaway echo storm mashes the
+        // Alt key into the global input stream -- breaking
+        // RegisterHotKey bindings and randomizing focus until the
+        // daemon is killed. This guard is the i3/sway invariant: the
+        // WM only asks the OS to do something the OS has not already
+        // done.
+        if(foreground == m_window)
+        {
+            return {};
+        }
+
         // SetForegroundWindow respects a foreground-lock timeout that
         // rejects calls from processes not currently owning the
         // foreground. The documented workaround is to inject a brief
@@ -443,14 +461,24 @@ public:
             std::array<INPUT, 2> inputs = {
                 INPUT{
                     .type = INPUT_KEYBOARD,
-                    .ki = KEYBDINPUT{.wVk = VK_MENU},
+                    .ki =
+                        KEYBDINPUT{
+                            .wVk = VK_MENU,
+                            .wScan = 0,
+                            .dwFlags = 0,
+                            .time = 0,
+                            .dwExtraInfo = 0,
+                        },
                 },
                 INPUT{
                     .type = INPUT_KEYBOARD,
                     .ki =
                         KEYBDINPUT{
                             .wVk = VK_MENU,
+                            .wScan = 0,
                             .dwFlags = KEYEVENTF_KEYUP,
+                            .time = 0,
+                            .dwExtraInfo = 0,
                         },
                 },
             };
