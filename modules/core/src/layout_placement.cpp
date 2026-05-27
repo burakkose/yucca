@@ -104,6 +104,7 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                         .border_style = border.style,
                         .border_width = border.width,
                         .border_overridden = border.overridden,
+                        .tab_bar = std::nullopt,
                     }
                 );
             }
@@ -134,6 +135,7 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                     .border_width = fs_border.width,
                     .border_overridden = fs_border.overridden,
                     .fullscreen = true,
+                    .tab_bar = std::nullopt,
                 }
             );
             for(const auto& window : workspace.windows)
@@ -153,6 +155,7 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                         .border_style = border.style,
                         .border_width = border.width,
                         .border_overridden = border.overridden,
+                        .tab_bar = std::nullopt,
                     }
                 );
             }
@@ -183,6 +186,7 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                     .border_style = border.style,
                     .border_width = border.width,
                     .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
                 }
             );
         }
@@ -552,6 +556,7 @@ void LayoutEngine::append_tiled_placements(
                     .border_style = border.style,
                     .border_width = border.width,
                     .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
                 }
             );
         }
@@ -760,6 +765,7 @@ void LayoutEngine::append_hidden_tiled_placements(
                     .border_style = border.style,
                     .border_width = border.width,
                     .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
                 }
             );
         }
@@ -793,6 +799,7 @@ void LayoutEngine::append_floating_placements(
                 .border_style = border.style,
                 .border_width = border.width,
                 .border_overridden = border.overridden,
+                .tab_bar = std::nullopt,
             }
         );
     }

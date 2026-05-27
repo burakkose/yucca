@@ -377,6 +377,7 @@ public:
             NativeWindowSnapshot{
                 .id = WindowId{index + 1U},
                 .facts = normal_window("bench-" + std::to_string(index)),
+                .workspace_hint = std::nullopt,
             }
         );
     }

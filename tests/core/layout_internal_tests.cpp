@@ -41,7 +41,8 @@ namespace
 [[nodiscard]] LayoutEngine::LayoutNode leaf(WindowId window)
 {
     return LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = window,
         .children = {},
     };
@@ -76,7 +77,8 @@ YUCCA_TEST(layout_internal_handles_stale_or_empty_tiling_nodes)
 {
     LayoutEngine empty{work_area};
     empty.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -85,7 +87,8 @@ YUCCA_TEST(layout_internal_handles_stale_or_empty_tiling_nodes)
     LayoutEngine stale{work_area};
     YUCCA_EXPECT_TRUE(stale.insert_window(first_window).has_value());
     stale.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -109,7 +112,8 @@ YUCCA_TEST(layout_internal_normalizes_degenerate_trees)
     );
 
     auto empty_tree = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -118,19 +122,22 @@ YUCCA_TEST(layout_internal_normalizes_degenerate_trees)
     YUCCA_EXPECT_TRUE(!tree.has_value());
 
     auto root = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
     root.children.push_back(
         LayoutEngine::LayoutNode{
-            .axis = Axis::vertical,
+            .id = NodeId{},
+            .layout = ContainerLayout::splitv,
             .window = std::nullopt,
             .children = {},
         }
     );
     auto wrapper = LayoutEngine::LayoutNode{
-        .axis = Axis::vertical,
+        .id = NodeId{},
+        .layout = ContainerLayout::splitv,
         .window = std::nullopt,
         .children = {},
     };
@@ -147,7 +154,8 @@ YUCCA_TEST(layout_internal_rejects_invalid_paths)
 {
     LayoutEngine engine{work_area};
     auto root = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -167,16 +175,20 @@ YUCCA_TEST(layout_internal_rejects_invalid_paths)
     YUCCA_EXPECT_TRUE(!engine.path_to_window(*tree, second_window).has_value());
 
     Workspace workspace{
+        .id = NodeId{},
         .name = "1",
         .split_axis = Axis::horizontal,
         .windows = {},
         .focused_window = std::nullopt,
+        .workspace_fullscreen_window = std::nullopt,
+        .focus_stack = {},
     };
     YUCCA_EXPECT_TRUE(
         !engine.rectangle_for_path(workspace, leaf(first_window), valid_path, work_area).has_value()
     );
     auto stale_root = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -341,14 +353,16 @@ YUCCA_TEST(layout_internal_tree_operations_cover_degenerate_state)
     YUCCA_EXPECT_TRUE(remove_nested.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(remove_nested.insert_window(second_window).has_value());
     auto wrapper = LayoutEngine::LayoutNode{
-        .axis = Axis::vertical,
+        .id = NodeId{},
+        .layout = ContainerLayout::splitv,
         .window = std::nullopt,
         .children = {},
     };
     wrapper.children.push_back(leaf(second_window));
     wrapper.children.push_back(leaf(third_window));
     remove_nested.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -392,34 +406,38 @@ YUCCA_TEST(layout_internal_wrap_and_layout_axis_cover_recursive_paths)
     LayoutEngine missing_tree{work_area};
     YUCCA_EXPECT_TRUE(missing_tree.insert_window(first_window).has_value());
     missing_tree.m_workspace_trees[0] = std::nullopt;
-    missing_tree.wrap_focused_window(Axis::vertical);
+    missing_tree.wrap_focused_window(ContainerLayout::splitv);
 
     LayoutEngine nested_wrap{work_area};
     YUCCA_EXPECT_TRUE(nested_wrap.insert_window(first_window).has_value());
     auto child = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
     child.children.push_back(leaf(first_window));
     nested_wrap.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
     nested_wrap.m_workspace_trees[0]->children.push_back(std::move(child));
-    nested_wrap.wrap_focused_window(Axis::vertical);
+    nested_wrap.wrap_focused_window(ContainerLayout::splitv);
 
     LayoutEngine nested_axis{work_area};
     YUCCA_EXPECT_TRUE(nested_axis.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(nested_axis.insert_window(second_window).has_value());
     nested_axis.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
     auto nested_child = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
@@ -427,18 +445,19 @@ YUCCA_TEST(layout_internal_wrap_and_layout_axis_cover_recursive_paths)
     nested_axis.m_workspace_trees[0]->children.push_back(leaf(first_window));
     nested_axis.m_workspace_trees[0]->children.push_back(std::move(nested_child));
     YUCCA_EXPECT_TRUE(nested_axis.focus_window(second_window));
-    nested_axis.set_focused_container_axis(Axis::vertical);
+    nested_axis.set_focused_container_layout(ContainerLayout::splitv);
 
     YUCCA_EXPECT_TRUE(nested_axis.focus_window(first_window));
     nested_axis.set_focused_floating(ToggleMode::enable);
     nested_axis.m_workspace_trees[0] = LayoutEngine::LayoutNode{
-        .axis = Axis::horizontal,
+        .id = NodeId{},
+        .layout = ContainerLayout::splith,
         .window = std::nullopt,
         .children = {},
     };
     nested_axis.m_workspace_trees[0]->children.push_back(leaf(second_window));
     nested_axis.m_workspaces[0].focused_window = WindowId{999};
-    nested_axis.set_focused_container_axis(Axis::vertical);
+    nested_axis.set_focused_container_layout(ContainerLayout::splitv);
 }
 
 // NOLINTEND(bugprone-unchecked-optional-access)

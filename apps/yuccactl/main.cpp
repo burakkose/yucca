@@ -6,23 +6,22 @@
 #include <string>
 #include <string_view>
 
-#include <errhandlingapi.h>
-#include <fileapi.h>
-#include <handleapi.h>
-#include <minwindef.h>
-#include <namedpipeapi.h>
-#include <stringapiset.h>
-#include <sysinfoapi.h>
-#include <winerror.h>
-#include <winnls.h>
-#include <winnt.h>
-
 #ifdef _WIN32
     #include <array>
     #include <expected>
 
     #include "yucca/ipc/ipc.hpp"
+    #include <errhandlingapi.h>
+    #include <fileapi.h>
+    #include <handleapi.h>
+    #include <minwindef.h>
+    #include <namedpipeapi.h>
+    #include <stringapiset.h>
+    #include <sysinfoapi.h>
     #include <windows.h>
+    #include <winerror.h>
+    #include <winnls.h>
+    #include <winnt.h>
 #endif
 
 namespace

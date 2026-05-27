@@ -58,6 +58,7 @@ bool LayoutEngine::move_window_relative_to(WindowId source, WindowId target, Dir
         {
             LayoutNode old_root = std::move(*tree);
             LayoutNode next_root{
+                .id = NodeId{},
                 .layout = layout_for_axis(axis_for_direction(direction)),
                 .window = std::nullopt,
                 .children = {},
@@ -142,6 +143,7 @@ void LayoutEngine::move_focused(Direction direction)
         {
             LayoutNode old_root = std::move(*tree);
             LayoutNode next_root{
+                .id = NodeId{},
                 .layout = layout_for_axis(workspace.split_axis),
                 .window = std::nullopt,
                 .children = {},
@@ -267,6 +269,7 @@ void LayoutEngine::move_focused(Direction direction)
     }
 
     LayoutNode next_root{
+        .id = NodeId{},
         .layout = layout_for_axis(move_axis),
         .window = std::nullopt,
         .children = {},

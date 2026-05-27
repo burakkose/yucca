@@ -179,13 +179,6 @@ function(yucca_apply_project_defaults target)
                 -Wdouble-promotion
                 -Wformat=2
         )
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
-            target_compile_options(
-                ${target}
-                ${yucca_compile_scope}
-                    -Wno-missing-designated-field-initializers
-            )
-        endif()
     endif()
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")

@@ -570,6 +570,7 @@ bool LayoutEngine::insert_node_relative_to(
         {
             LayoutNode old_root = std::move(*tree);
             LayoutNode next_root{
+                .id = NodeId{},
                 .layout = layout_for_axis(axis),
                 .window = std::nullopt,
                 .children = {},
@@ -607,6 +608,7 @@ bool LayoutEngine::insert_node_relative_to(
     {
         LayoutNode old_root = std::move(*tree);
         LayoutNode next_root{
+            .id = NodeId{},
             .layout = layout_for_axis(axis),
             .window = std::nullopt,
             .children = {},
@@ -647,6 +649,7 @@ bool LayoutEngine::insert_node_relative_to(
 
     LayoutNode old_target = std::move(parent->children[target_index]);
     LayoutNode wrapper{
+        .id = NodeId{},
         .layout = layout_for_axis(axis),
         .window = std::nullopt,
         .children = {},

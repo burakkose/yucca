@@ -182,6 +182,8 @@ WindowInsertionPlan insertion_plan_for(
     WindowInsertionPlan plan{
         .floating = default_floating,
         .workspace_name = std::nullopt,
+        .border_style_override = std::nullopt,
+        .border_width_override = std::nullopt,
     };
     for(const auto& rule : config.window_rules)
     {

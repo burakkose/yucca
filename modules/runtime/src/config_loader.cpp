@@ -16,12 +16,12 @@
 #include <vector>
 
 #include "yucca/config/config.hpp"
-#include <minwindef.h>
-#include <processenv.h>
 
 #ifdef _WIN32
     #define NOMINMAX
     #define WIN32_LEAN_AND_MEAN
+    #include <minwindef.h>
+    #include <processenv.h>
 #endif
 
 namespace yucca::runtime

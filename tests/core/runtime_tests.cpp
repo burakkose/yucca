@@ -20,13 +20,13 @@
 #include <vector>
 
 #include "yucca/config/config.hpp"
-#include <fileapi.h>
-#include <handleapi.h>
-#include <winnt.h>
 
 #ifdef _WIN32
     #define NOMINMAX
     #define WIN32_LEAN_AND_MEAN
+    #include <fileapi.h>
+    #include <handleapi.h>
+    #include <winnt.h>
 #endif
 
 #include "test_support.hpp"
@@ -68,8 +68,8 @@ constexpr Rect runtime_work_area{10, 20, 1000, 500};
 struct FakeBackendState final
 {
     std::vector<NativeWindowSnapshot> windows{
-        NativeWindowSnapshot{.id = first_runtime_window, .facts = normal_window("one")},
-        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two")},
+        NativeWindowSnapshot{.id = first_runtime_window, .facts = normal_window("one"), .workspace_hint = std::nullopt},
+        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two"), .workspace_hint = std::nullopt},
     };
     std::vector<MonitorSnapshot> monitors{
         MonitorSnapshot{
@@ -898,6 +898,7 @@ bindsym $mod+Shift+2 move container to workspace $ws2
         NativeWindowSnapshot{
             .id = third_runtime_window,
             .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
         }
     );
     std::ostringstream diagnostics;
@@ -1083,10 +1084,12 @@ bindsym $mod+2 workspace $ws2
         NativeWindowSnapshot{
             .id = first_runtime_window,
             .facts = normal_window("normal"),
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = second_runtime_window,
             .facts = normal_window("leftover"),
+            .workspace_hint = std::nullopt,
         },
     };
     std::ostringstream diagnostics;
@@ -1164,10 +1167,12 @@ bindsym $mod+Shift+q kill
         NativeWindowSnapshot{
             .id = first_runtime_window,
             .facts = normal_window("normal"),
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = second_runtime_window,
             .facts = normal_window("100% complete"),
+            .workspace_hint = std::nullopt,
         },
     };
     std::ostringstream diagnostics;
@@ -1232,6 +1237,7 @@ bindsym $mod+Shift+q kill
         NativeWindowSnapshot{
             .id = second_runtime_window,
             .facts = normal_window("brand new content"),
+            .workspace_hint = std::nullopt,
         }
     );
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
@@ -1265,6 +1271,7 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
                     .class_name = "TeamsWebView",
                     .title = "Microsoft Teams",
                 },
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = second_runtime_window,
@@ -1275,6 +1282,7 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
                 .class_name = "TeamsWebView",
                 .title = "Calendar | Microsoft Teams",
             },
+            .workspace_hint = std::nullopt,
         },
     };
     std::ostringstream diagnostics;
@@ -1324,6 +1332,7 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
                 .class_name = "TeamsWebView",
                 .title = "Microsoft Teams",
             },
+            .workspace_hint = std::nullopt,
         }
     );
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
@@ -1584,6 +1593,7 @@ bindsym $mod+h focus left
         NativeWindowSnapshot{
             .id = third_runtime_window,
             .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
         }
     );
     std::ostringstream diagnostics;
@@ -2190,6 +2200,7 @@ YUCCA_TEST(runtime_reconcile_handles_ignored_stale_and_non_primary_monitors)
                 .class_name = "Shell_TrayWnd",
                 .title = "taskbar",
             },
+            .workspace_hint = std::nullopt,
         }
     );
 
@@ -2230,6 +2241,7 @@ YUCCA_TEST(runtime_ignores_utility_windows_without_reserving_tiles)
         NativeWindowSnapshot{
             .id = first_runtime_window,
             .facts = normal_window("one"),
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = WindowId{777},
@@ -2241,6 +2253,7 @@ YUCCA_TEST(runtime_ignores_utility_windows_without_reserving_tiles)
                 facts.class_name = "TaskManagerWindow";
                 return facts;
             }(),
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = WindowId{778},
@@ -2252,10 +2265,12 @@ YUCCA_TEST(runtime_ignores_utility_windows_without_reserving_tiles)
                 facts.class_name = "Windows.UI.Core.CoreWindow";
                 return facts;
             }(),
+            .workspace_hint = std::nullopt,
         },
         NativeWindowSnapshot{
             .id = second_runtime_window,
             .facts = normal_window("two"),
+            .workspace_hint = std::nullopt,
         },
     };
     std::ostringstream diagnostics;
@@ -2290,6 +2305,7 @@ YUCCA_TEST(runtime_discovery_and_reconcile_bursts_do_not_steal_native_focus)
         NativeWindowSnapshot{
             .id = third_runtime_window,
             .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
         }
     );
     backend.state().queued_events.emplace_back(
@@ -2318,6 +2334,7 @@ YUCCA_TEST(runtime_reconcile_reports_invalid_backend_window_ids)
         NativeWindowSnapshot{
             .id = WindowId{},
             .facts = normal_window("invalid"),
+            .workspace_hint = std::nullopt,
         },
     };
     std::ostringstream diagnostics;
@@ -2527,7 +2544,7 @@ YUCCA_TEST(runtime_prunes_removed_windows_from_layout_diff_cache)
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{1});
 
     backend.state().windows.push_back(
-        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two")}
+        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two"), .workspace_hint = std::nullopt}
     );
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
