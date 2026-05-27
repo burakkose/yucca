@@ -7,6 +7,22 @@ project(
     LANGUAGES CXX
 )
 
+# Override CMake's clang/gcc default of `-O3 -DNDEBUG`. Benchmarks
+# (tests/benchmarks/interaction_benchmarks.cpp) show `-O2` is faster on the
+# interaction hot paths and produces a smaller binary; only the unmodified
+# CMake default is rewritten, so explicit `-DCMAKE_CXX_FLAGS_RELEASE=...`
+# overrides are preserved.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU"
+   AND CMAKE_CXX_FLAGS_RELEASE STREQUAL "-O3 -DNDEBUG")
+    set(
+        CMAKE_CXX_FLAGS_RELEASE
+        "-O2 -DNDEBUG"
+        CACHE STRING
+        "Flags used by the CXX compiler during RELEASE builds."
+        FORCE
+    )
+endif()
+
 include(CTest)
 include(GNUInstallDirs)
 
