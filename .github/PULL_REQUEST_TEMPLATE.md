@@ -17,13 +17,13 @@
 
 ## Verification
 
-- [ ] `make test` passes
-- [ ] `make format-check` passes
-- [ ] `make analyze` passes (when touching `modules/` or `apps/`)
+- [ ] Tests pass (`make test` on Linux / `.\build.ps1 test` on Windows)
+- [ ] Format check passes (`make format-check` / `.\build.ps1 format-check`)
+- [ ] Static analysis passes when touching `modules/` or `apps/`
+      (`make analyze` / `.\build.ps1 analyze`)
 - [ ] Windows build passes when the change touches `modules/win32` or
-      `apps/yucca` / `apps/yuccactl`
+      `apps/yucca` / `apps/yuccactl` (`.\build.ps1 test`)
 - [ ] New behaviour has at least one test in `tests/`
-- [ ] `[Unreleased]` in `CHANGELOG.md` updated for user-visible changes
 - [ ] Relevant docs in `docs/` updated when invariants, behaviour, or
       public APIs changed
 

@@ -227,6 +227,20 @@
       "output": {
         "outputOnFailure": true
       }
+    },
+    {
+      "name": "windows-clang",
+      "configurePreset": "windows-clang",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-ubsan",
+      "configurePreset": "windows-ubsan",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

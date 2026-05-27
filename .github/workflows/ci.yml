@@ -23,3 +23,31 @@ jobs:
         run: |
           cmake --preset analyze
           cmake --build --preset analyze --parallel 2
+
+  windows:
+    runs-on: windows-latest
+    env:
+      LLVM_MINGW_VERSION: "20260519"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM-MinGW UCRT (x86_64)
+        shell: pwsh
+        run: |
+          $zip = "llvm-mingw-${env:LLVM_MINGW_VERSION}-ucrt-x86_64.zip"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${env:LLVM_MINGW_VERSION}/$zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath C:\
+          "C:\llvm-mingw-${env:LLVM_MINGW_VERSION}-ucrt-x86_64\bin" `
+              | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          clang --version
+          cmake --version
+          ninja --version
+      - name: Build + test
+        shell: pwsh
+        run: .\build.ps1 test
+      - name: Format check
+        shell: pwsh
+        run: .\build.ps1 format-check

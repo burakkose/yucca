@@ -9,8 +9,8 @@ body:
         Thanks for taking the time to report a bug. Please check existing
         issues first so we don't track duplicates.
 
-        For security-sensitive issues, please use the private process in
-        [`SECURITY.md`](https://github.com/burakkose/Yucca/blob/main/SECURITY.md)
+        For security-sensitive issues, please use GitHub's
+        [private vulnerability reporting](https://github.com/burakkose/yucca/security/advisories/new)
         instead of a public issue.
   - type: input
     id: version

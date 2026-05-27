@@ -10,7 +10,7 @@
 #   yucca.exe --config "C:\path\to\this\config"
 #
 # Full grammar reference: docs/sway_compatibility.md
-# Yucca accepts a subset of the Sway/i3 / i3 config grammar and rejects
+# Yucca accepts a subset of the Sway/i3 config grammar and rejects
 # unsupported directives loudly instead of silently ignoring them.
 
 # --- modifier ---------------------------------------------------------------

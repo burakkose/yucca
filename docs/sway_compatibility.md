@@ -1,6 +1,6 @@
 # Sway/i3 Config Grammar Compatibility
 
-Yucca targets **config grammar compatibility** with Sway/i3 / i3 — the same
+Yucca targets **config grammar compatibility** with Sway/i3 — the same
 `bindsym`, `exec`, `for_window`, `assign`, `default_border`,
 `client.focused`, etc. directives parse and apply. Yucca does **not** aim
 for behavior parity: it runs on Windows, not Wayland or X11, so focus

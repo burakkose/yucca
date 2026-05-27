@@ -2,17 +2,17 @@
 
 This document narrows general systems C++ guidance into project-local rules.
 
-## Design priorities
+## Design goals
 
-Prefer, in order:
+Aim for all of these in every change; they are not ranked:
 
-1. correctness
-2. memory safety
-3. explicit ownership and lifetime
-4. API clarity
-5. testability
-6. performance
-7. convenience
+- correctness
+- memory safety
+- explicit ownership and lifetime
+- API clarity
+- testability
+- performance
+- ergonomic, conventional code
 
 ## Default choices
 

@@ -8,23 +8,25 @@ cases, Win32 quirks, and core engine improvements all move it forward.
 
 ```bash
 # 1. clone
-git clone https://github.com/burakkose/Yucca.git
-cd Yucca
+git clone https://github.com/burakkose/yucca.git
+cd yucca
 
-# 2. build + test the platform-neutral core (fast path)
+# 2. build + test the platform-neutral core (fast path, Linux / WSL)
 make test
 
 # 3. check formatting
 make format-check
 ```
 
-On Windows, for the full backend:
+On Windows, with LLVM-MinGW UCRT on PATH:
 
 ```powershell
-cmake --preset windows-clang
-cmake --build --preset windows-clang --parallel
-.\build\windows-clang\bin\yucca_core_tests.exe
+.\build.ps1 test
+.\build.ps1 format-check
 ```
+
+`build.ps1` is the Windows-native mirror of the Makefile; run
+`.\build.ps1 help` to see every target.
 
 ## Where things live
 
@@ -55,24 +57,25 @@ architecture invariants are in [`docs/architecture.md`](docs/architecture.md).
 4. Update docs in the same change when behavior, invariants, public APIs,
    build commands, or developer workflows change.
 5. Add or extend the narrowest relevant test first.
-6. Add a line to `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) when the
-   change is user-visible.
 
 ## Verification
+
+Linux / WSL:
 
 ```bash
 make test            # core + runtime unit suite
 make format-check    # clang-format
 make analyze         # clang-tidy with WarningsAsErrors: '*'
-make sanitizers      # ASan/UBSan/TSan (Linux/WSL)
+make sanitizers      # ASan/UBSan/TSan
 ```
 
-Windows-specific:
+Windows:
 
 ```powershell
-cmake --preset windows-clang
-cmake --build --preset windows-clang --parallel
-.\build\windows-clang\bin\yucca_core_tests.exe
+.\build.ps1 test          # core + runtime unit suite
+.\build.ps1 format-check  # clang-format
+.\build.ps1 analyze       # clang-tidy with WarningsAsErrors: '*'
+.\build.ps1 ubsan         # UBSan (ASan/TSan unavailable on Windows ARM64)
 ```
 
 ## C++ rules
@@ -98,8 +101,9 @@ version:
   ignore, wrong behavior). Behavioral differences vs Sway/i3 are not
   bugs on their own — Yucca targets grammar compatibility, not
   behavior parity.
-- **Security:** use the private process in [`SECURITY.md`](SECURITY.md),
-  not a public issue.
+- **Security:** please use GitHub's
+  [private vulnerability reporting](https://github.com/burakkose/yucca/security/advisories/new)
+  rather than a public issue.
 
 ## Code of conduct
 

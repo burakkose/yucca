@@ -28,13 +28,23 @@ every rule.
 
 ## Build quick start
 
+Linux / WSL:
+
 ```bash
 make test
 make format-check
 ```
 
-Use `make windows-configure` only on machines with the documented Windows
-toolchain installed.
+Windows (native, with LLVM-MinGW UCRT on PATH):
+
+```powershell
+.\build.ps1 test
+.\build.ps1 format-check
+```
+
+`build.ps1` mirrors the Makefile targets — `build`, `test`, `format`,
+`format-check`, `analyze`, `release`, `ubsan`, `clean`, `help`. Run
+`.\build.ps1 help` for the full list.
 
 ## Local `AGENTS.md` files
 
