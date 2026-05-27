@@ -1008,12 +1008,10 @@ struct Directive final
             "set requires a variable name and value"
         )};
     }
-    state.config.variables.push_back(
-        ConfigVariable{
-            .name = std::string{split->first},
-            .value = std::string{split->second},
-        }
-    );
+    state.config.variables.push_back(ConfigVariable{
+        .name = std::string{split->first},
+        .value = std::string{split->second},
+    });
     return {};
 }
 
@@ -1042,13 +1040,11 @@ struct Directive final
             .error = command.error(),
         }};
     }
-    state.config.bindings.push_back(
-        KeyBinding{
-            .mode = state.active_mode,
-            .key = expand_variables(split->first, state.config.variables),
-            .command = *std::move(command),
-        }
-    );
+    state.config.bindings.push_back(KeyBinding{
+        .mode = state.active_mode,
+        .key = expand_variables(split->first, state.config.variables),
+        .command = *std::move(command),
+    });
     return {};
 }
 

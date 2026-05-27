@@ -411,10 +411,8 @@ private:
     void strip_mark_from_all_windows(const std::string& label, WindowId except);
     void resize_focused(const ResizeCommand& command);
     [[nodiscard]] static bool window_is_visible_tiled(const Workspace& workspace, WindowId window);
-    [[nodiscard]] bool node_has_tiled_windows(
-        const Workspace& workspace,
-        const LayoutNode& node
-    ) const;
+    [[nodiscard]] bool node_has_tiled_windows(const Workspace& workspace, const LayoutNode& node)
+        const;
     [[nodiscard]] std::optional<WindowId> first_visible_tiled_window(
         const Workspace& workspace,
         const LayoutNode& node
@@ -436,8 +434,7 @@ private:
     void ensure_focus_scope_storage(std::size_t workspace_index);
     void clear_focus_scope(std::size_t workspace_index) noexcept;
     void reset_focus_scope_to_window(std::size_t workspace_index, WindowId window);
-    [[nodiscard]] std::optional<ResolvedFocusScope> resolve_focus_scope(
-        std::size_t workspace_index
+    [[nodiscard]] std::optional<ResolvedFocusScope> resolve_focus_scope(std::size_t workspace_index
     );
     [[nodiscard]] static int node_weight(const LayoutNode& node) noexcept;
     [[nodiscard]] std::optional<Rect> rectangle_for_path(
@@ -475,10 +472,8 @@ private:
         const LayoutNode& node,
         std::vector<Placement>& placements
     ) const;
-    void append_floating_placements(
-        const Workspace& workspace,
-        std::vector<Placement>& placements
-    ) const;
+    void append_floating_placements(const Workspace& workspace, std::vector<Placement>& placements)
+        const;
     void append_tiled_window(std::size_t workspace_index, WindowId window);
     void remove_tiled_window(std::size_t workspace_index, WindowId window);
     void wrap_focused_window(ContainerLayout layout);
@@ -553,8 +548,7 @@ private:
     [[nodiscard]] static std::optional<std::string_view> workspace_number_prefix(
         std::string_view name
     ) noexcept;
-    [[nodiscard]] std::optional<std::size_t> workspace_index_for_numbered_name(
-        std::string_view name
+    [[nodiscard]] std::optional<std::size_t> workspace_index_for_numbered_name(std::string_view name
     ) const;
 
     /// Returns the next available node id and advances the generator.

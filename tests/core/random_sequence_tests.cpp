@@ -166,20 +166,16 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 FocusTarget::parent,
                 FocusTarget::child,
             });
-            discard(engine.apply_command(
-                Command{FocusCommand{
-                    .target = targets[rng.in_range(targets.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{FocusCommand{
+                .target = targets[rng.in_range(targets.size())],
+            }}));
             break;
         }
         case Action::focus_relative:
         {
-            discard(engine.apply_command(
-                Command{FocusCommand{
-                    .target = rng.flip() ? FocusTarget::next : FocusTarget::previous,
-                }}
-            ));
+            discard(engine.apply_command(Command{FocusCommand{
+                .target = rng.flip() ? FocusTarget::next : FocusTarget::previous,
+            }}));
             break;
         }
         case Action::move_direction:
@@ -190,11 +186,9 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 Direction::up,
                 Direction::down,
             });
-            discard(engine.apply_command(
-                Command{MoveCommand{
-                    .direction = dirs[rng.in_range(dirs.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{MoveCommand{
+                .direction = dirs[rng.in_range(dirs.size())],
+            }}));
             break;
         }
         case Action::split:
@@ -205,11 +199,9 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 ContainerLayout::tabbed,
                 ContainerLayout::stacked,
             });
-            discard(engine.apply_command(
-                Command{SplitCommand{
-                    .layout = layouts[rng.in_range(layouts.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{SplitCommand{
+                .layout = layouts[rng.in_range(layouts.size())],
+            }}));
             break;
         }
         case Action::layout:
@@ -220,32 +212,26 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 ContainerLayout::tabbed,
                 ContainerLayout::stacked,
             });
-            discard(engine.apply_command(
-                Command{LayoutCommand{
-                    .layout = layouts[rng.in_range(layouts.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{LayoutCommand{
+                .layout = layouts[rng.in_range(layouts.size())],
+            }}));
             break;
         }
         case Action::workspace:
         {
             const auto targets = std::to_array<std::string>({"1", "2", "3", "4", "5", "fuzz"});
-            discard(engine.apply_command(
-                Command{WorkspaceCommand{
-                    .selector = WorkspaceSelector::named,
-                    .name = targets[rng.in_range(targets.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{WorkspaceCommand{
+                .selector = WorkspaceSelector::named,
+                .name = targets[rng.in_range(targets.size())],
+            }}));
             break;
         }
         case Action::move_to_workspace:
         {
             const auto targets = std::to_array<std::string>({"1", "2", "3", "4", "fuzz"});
-            discard(engine.apply_command(
-                Command{MoveContainerToWorkspaceCommand{
-                    .workspace_name = targets[rng.in_range(targets.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{MoveContainerToWorkspaceCommand{
+                .workspace_name = targets[rng.in_range(targets.size())],
+            }}));
             break;
         }
         case Action::fullscreen:
@@ -259,12 +245,10 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 FullscreenMode::workspace,
                 FullscreenMode::global,
             });
-            discard(engine.apply_command(
-                Command{FullscreenCommand{
-                    .mode = modes[rng.in_range(modes.size())],
-                    .scope = scopes[rng.in_range(scopes.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{FullscreenCommand{
+                .mode = modes[rng.in_range(modes.size())],
+                .scope = scopes[rng.in_range(scopes.size())],
+            }}));
             break;
         }
         case Action::minimize:
@@ -304,11 +288,9 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 ToggleMode::enable,
                 ToggleMode::disable,
             });
-            discard(engine.apply_command(
-                Command{FloatingCommand{
-                    .mode = modes[rng.in_range(modes.size())],
-                }}
-            ));
+            discard(engine.apply_command(Command{FloatingCommand{
+                .mode = modes[rng.in_range(modes.size())],
+            }}));
             break;
         }
         case Action::resize:
@@ -321,14 +303,12 @@ void apply_random_step(LayoutEngine& engine, Rng& rng, std::uint64_t& next_id)
                 ResizeDimension::width,
                 ResizeDimension::height,
             });
-            discard(engine.apply_command(
-                Command{ResizeCommand{
-                    .action = actions[rng.in_range(actions.size())],
-                    .dimension = dims[rng.in_range(dims.size())],
-                    .unit = ResizeUnit::pixels,
-                    .amount = 10 + static_cast<int>(rng.in_range(40)),
-                }}
-            ));
+            discard(engine.apply_command(Command{ResizeCommand{
+                .action = actions[rng.in_range(actions.size())],
+                .dimension = dims[rng.in_range(dims.size())],
+                .unit = ResizeUnit::pixels,
+                .amount = 10 + static_cast<int>(rng.in_range(40)),
+            }}));
             break;
         }
         case Action::k_count:
@@ -470,11 +450,9 @@ YUCCA_TEST(layout_engine_invariants_hold_under_split_heavy_stress)
                     ContainerLayout::tabbed,
                     ContainerLayout::stacked,
                 });
-                discard(engine.apply_command(
-                    Command{SplitCommand{
-                        .layout = layouts[rng.in_range(layouts.size())],
-                    }}
-                ));
+                discard(engine.apply_command(Command{SplitCommand{
+                    .layout = layouts[rng.in_range(layouts.size())],
+                }}));
                 discard(engine.insert_window(WindowId{next_id++}));
             }
             else

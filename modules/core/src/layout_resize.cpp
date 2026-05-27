@@ -181,26 +181,22 @@ bool LayoutEngine::resize_window_to_rectangle(
     bool resized = false;
     if(target_rectangle.width() != current_rectangle.width())
     {
-        resize_focused(
-            ResizeCommand{
-                .action = ResizeAction::set,
-                .dimension = ResizeDimension::width,
-                .unit = ResizeUnit::pixels,
-                .amount = std::max(1, target_rectangle.width()),
-            }
-        );
+        resize_focused(ResizeCommand{
+            .action = ResizeAction::set,
+            .dimension = ResizeDimension::width,
+            .unit = ResizeUnit::pixels,
+            .amount = std::max(1, target_rectangle.width()),
+        });
         resized = true;
     }
     if(target_rectangle.height() != current_rectangle.height())
     {
-        resize_focused(
-            ResizeCommand{
-                .action = ResizeAction::set,
-                .dimension = ResizeDimension::height,
-                .unit = ResizeUnit::pixels,
-                .amount = std::max(1, target_rectangle.height()),
-            }
-        );
+        resize_focused(ResizeCommand{
+            .action = ResizeAction::set,
+            .dimension = ResizeDimension::height,
+            .unit = ResizeUnit::pixels,
+            .amount = std::max(1, target_rectangle.height()),
+        });
         resized = true;
     }
     return resized;

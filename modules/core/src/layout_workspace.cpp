@@ -93,25 +93,22 @@ std::size_t LayoutEngine::ensure_workspace_index(std::string_view name)
     }
 
     const auto workspace_index = m_workspaces.size();
-    m_workspaces.push_back(
-        Workspace{
-            .id = allocate_node_id(),
-            .name = key,
-            .split_axis = Axis::horizontal,
-            .windows = {},
-            .focused_window = std::nullopt,
-            .workspace_fullscreen_window = std::nullopt,
-            .focus_stack = {},
-        }
-    );
+    m_workspaces.push_back(Workspace{
+        .id = allocate_node_id(),
+        .name = key,
+        .split_axis = Axis::horizontal,
+        .windows = {},
+        .focused_window = std::nullopt,
+        .workspace_fullscreen_window = std::nullopt,
+        .focus_stack = {},
+    });
     m_workspace_trees.emplace_back(std::nullopt);
     m_focused_scope_anchors.emplace_back(std::nullopt);
     m_workspace_indices.emplace(m_workspaces.back().name, workspace_index);
     return workspace_index;
 }
 
-std::optional<std::string_view> LayoutEngine::workspace_number_prefix(
-    std::string_view name
+std::optional<std::string_view> LayoutEngine::workspace_number_prefix(std::string_view name
 ) noexcept
 {
     if(name.empty() || std::isdigit(static_cast<unsigned char>(name.front())) == 0)
@@ -133,8 +130,7 @@ std::optional<std::string_view> LayoutEngine::workspace_number_prefix(
     return std::nullopt;
 }
 
-std::optional<std::size_t> LayoutEngine::workspace_index_for_numbered_name(
-    std::string_view name
+std::optional<std::size_t> LayoutEngine::workspace_index_for_numbered_name(std::string_view name
 ) const
 {
     const auto requested_number = workspace_number_prefix(name);
@@ -319,10 +315,8 @@ void LayoutEngine::assign_window_fullscreen_mode(
     {
         workspace.workspace_fullscreen_window.reset();
     }
-    else if(
-        previous == FullscreenMode::global && m_global_fullscreen_window
-        && *m_global_fullscreen_window == managed.id
-    )
+    else if(previous == FullscreenMode::global && m_global_fullscreen_window
+            && *m_global_fullscreen_window == managed.id)
     {
         m_global_fullscreen_window.reset();
     }
@@ -511,10 +505,8 @@ bool LayoutEngine::move_window_to_workspace(WindowId window, std::string_view na
     {
         source_workspace.workspace_fullscreen_window.reset();
     }
-    else if(
-        moved_window.fullscreen_mode == FullscreenMode::global && m_global_fullscreen_window
-        && *m_global_fullscreen_window == window
-    )
+    else if(moved_window.fullscreen_mode == FullscreenMode::global && m_global_fullscreen_window
+            && *m_global_fullscreen_window == window)
     {
         m_global_fullscreen_window.reset();
     }

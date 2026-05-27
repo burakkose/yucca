@@ -267,11 +267,9 @@ public:
                 };
             }
         }
-        else if(
-            placement_read
-            && (placement.showCmd == SW_SHOWMINIMIZED || placement.showCmd == SW_MINIMIZE
-                || placement.showCmd == SW_SHOWMINNOACTIVE)
-        )
+        else if(placement_read
+                && (placement.showCmd == SW_SHOWMINIMIZED || placement.showCmd == SW_MINIMIZE
+                    || placement.showCmd == SW_SHOWMINNOACTIVE))
         {
             // Iconic windows must be restored before SetWindowPos can
             // reposition them. Keep the original async restore for the
@@ -449,10 +447,11 @@ public:
                 },
                 INPUT{
                     .type = INPUT_KEYBOARD,
-                    .ki = KEYBDINPUT{
-                        .wVk = VK_MENU,
-                        .dwFlags = KEYEVENTF_KEYUP,
-                    },
+                    .ki =
+                        KEYBDINPUT{
+                            .wVk = VK_MENU,
+                            .dwFlags = KEYEVENTF_KEYUP,
+                        },
                 },
             };
             static_cast<void>(

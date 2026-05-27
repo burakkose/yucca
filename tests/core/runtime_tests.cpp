@@ -68,8 +68,16 @@ constexpr Rect runtime_work_area{10, 20, 1000, 500};
 struct FakeBackendState final
 {
     std::vector<NativeWindowSnapshot> windows{
-        NativeWindowSnapshot{.id = first_runtime_window, .facts = normal_window("one"), .workspace_hint = std::nullopt},
-        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two"), .workspace_hint = std::nullopt},
+        NativeWindowSnapshot{
+            .id = first_runtime_window,
+            .facts = normal_window("one"),
+            .workspace_hint = std::nullopt
+        },
+        NativeWindowSnapshot{
+            .id = second_runtime_window,
+            .facts = normal_window("two"),
+            .workspace_hint = std::nullopt
+        },
     };
     std::vector<MonitorSnapshot> monitors{
         MonitorSnapshot{
@@ -161,13 +169,11 @@ public:
         results.reserve(bindings.size());
         for(const auto& binding : bindings)
         {
-            results.push_back(
-                HotkeyRegistrationResult{
-                    .key = binding.key,
-                    .registered = !m_state.fail_next_registration,
-                    .message = m_state.fail_next_registration ? "conflict" : "",
-                }
-            );
+            results.push_back(HotkeyRegistrationResult{
+                .key = binding.key,
+                .registered = !m_state.fail_next_registration,
+                .message = m_state.fail_next_registration ? "conflict" : "",
+            });
         }
         m_state.fail_next_registration = false;
         return results;
@@ -209,8 +215,7 @@ public:
     }
 
     [[nodiscard]] static std::expected<std::optional<std::string>, BackendError>
-    current_native_workspace(
-        std::span<const WorkspaceDesktopSnapshot> /*workspaces*/
+    current_native_workspace(std::span<const WorkspaceDesktopSnapshot> /*workspaces*/
     )
     {
         return std::optional<std::string>{};
@@ -238,13 +243,11 @@ public:
         results.reserve(placements.size());
         for(const auto& placement : placements)
         {
-            results.push_back(
-                PlacementResult{
-                    .window = placement.window,
-                    .applied = !m_state.partial_layout_failure,
-                    .message = m_state.partial_layout_failure ? "blocked" : "",
-                }
-            );
+            results.push_back(PlacementResult{
+                .window = placement.window,
+                .applied = !m_state.partial_layout_failure,
+                .message = m_state.partial_layout_failure ? "blocked" : "",
+            });
         }
         return results;
     }
@@ -431,42 +434,34 @@ YUCCA_TEST(config_loader_reports_explicit_missing_config)
     YUCCA_EXPECT_TRUE(default_config.has_value());
     YUCCA_EXPECT_TRUE(!default_config->bindings.empty());
     YUCCA_EXPECT_EQ(default_config->variables.front().value, std::string_view{"Mod1"});
-    YUCCA_EXPECT_TRUE(
-        std::ranges::none_of(
-            default_config->bindings,
-            [](const KeyBinding& binding)
-            {
-                return command_name(binding.command) == std::string_view{"floating"};
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            default_config->variables,
-            [](const ConfigVariable& variable)
-            {
-                return variable.name == "$ws1" && variable.value == "1:Main";
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            default_config->variables,
-            [](const ConfigVariable& variable)
-            {
-                return variable.name == "$ws2" && variable.value == "2:Internet";
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            default_config->variables,
-            [](const ConfigVariable& variable)
-            {
-                return variable.name == "$ws3" && variable.value == "3:Code";
-            }
-        )
-    );
+    YUCCA_EXPECT_TRUE(std::ranges::none_of(
+        default_config->bindings,
+        [](const KeyBinding& binding)
+        {
+            return command_name(binding.command) == std::string_view{"floating"};
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        default_config->variables,
+        [](const ConfigVariable& variable)
+        {
+            return variable.name == "$ws1" && variable.value == "1:Main";
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        default_config->variables,
+        [](const ConfigVariable& variable)
+        {
+            return variable.name == "$ws2" && variable.value == "2:Internet";
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        default_config->variables,
+        [](const ConfigVariable& variable)
+        {
+            return variable.name == "$ws3" && variable.value == "3:Code";
+        }
+    ));
 }
 
 YUCCA_TEST(config_loader_uses_default_paths_and_reports_parse_errors)
@@ -475,28 +470,24 @@ YUCCA_TEST(config_loader_uses_default_paths_and_reports_parse_errors)
     const auto config_path = root / "yucca" / "config";
     write_config(config_path, "bindsym Mod4+Return exec terminal\n");
 
-    const auto all_default_paths = default_config_paths(
-        ConfigEnvironment{
-            .app_data = root / "appdata",
-            .user_profile = root / "profile",
-            .xdg_config_home = root,
-            .home = root / "home",
-        }
-    );
+    const auto all_default_paths = default_config_paths(ConfigEnvironment{
+        .app_data = root / "appdata",
+        .user_profile = root / "profile",
+        .xdg_config_home = root,
+        .home = root / "home",
+    });
     YUCCA_EXPECT_EQ(all_default_paths.size(), std::size_t{4});
     YUCCA_EXPECT_EQ(all_default_paths[0], root / "appdata" / "yucca" / "config");
     YUCCA_EXPECT_EQ(all_default_paths[1], root / "profile" / ".config" / "yucca" / "config");
 
     const auto loaded = load_config_from_paths(
         std::nullopt,
-        default_config_paths(
-            ConfigEnvironment{
-                .app_data = {},
-                .user_profile = {},
-                .xdg_config_home = root,
-                .home = root / "home",
-            }
-        )
+        default_config_paths(ConfigEnvironment{
+            .app_data = {},
+            .user_profile = {},
+            .xdg_config_home = root,
+            .home = root / "home",
+        })
     );
     YUCCA_EXPECT_TRUE(loaded.has_value());
     YUCCA_EXPECT_TRUE(!loaded->defaulted);
@@ -505,14 +496,12 @@ YUCCA_TEST(config_loader_uses_default_paths_and_reports_parse_errors)
     write_config(config_path, "not_a_directive\n");
     const auto invalid = load_config_from_paths(
         std::nullopt,
-        default_config_paths(
-            ConfigEnvironment{
-                .app_data = {},
-                .user_profile = {},
-                .xdg_config_home = root,
-                .home = root / "home",
-            }
-        )
+        default_config_paths(ConfigEnvironment{
+            .app_data = {},
+            .user_profile = {},
+            .xdg_config_home = root,
+            .home = root / "home",
+        })
     );
     YUCCA_EXPECT_TRUE(!invalid.has_value());
     YUCCA_EXPECT_EQ(invalid.error().code, ErrorCode::unsupported_command);
@@ -534,14 +523,12 @@ YUCCA_TEST(config_loader_falls_back_to_builtin_default_config)
 
     const auto loaded = load_config_from_paths(
         std::nullopt,
-        default_config_paths(
-            ConfigEnvironment{
-                .app_data = {},
-                .user_profile = {},
-                .xdg_config_home = root / "xdg",
-                .home = root / "home",
-            }
-        )
+        default_config_paths(ConfigEnvironment{
+            .app_data = {},
+            .user_profile = {},
+            .xdg_config_home = root / "xdg",
+            .home = root / "home",
+        })
     );
     YUCCA_EXPECT_TRUE(loaded.has_value());
     YUCCA_EXPECT_TRUE(loaded->defaulted);
@@ -772,22 +759,18 @@ bindsym $mod+Shift+q kill
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
     backend.state().focused_windows.clear();
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod4+l",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod4+l",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(backend.state().focused_windows[0], second_runtime_window);
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod4+Shift+q",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod4+Shift+q",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().killed_windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(backend.state().killed_windows[0], second_runtime_window);
@@ -820,12 +803,10 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     backend.state().call_log.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     const auto active_sync = std::ranges::find_if(
@@ -862,12 +843,10 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     YUCCA_EXPECT_TRUE(internet_sync->active);
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{2});
@@ -894,24 +873,20 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     );
 
     FakeBackend backend;
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = third_runtime_window,
-            .facts = normal_window("three"),
-            .workspace_hint = std::nullopt,
-        }
-    );
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = third_runtime_window,
+        .facts = normal_window("three"),
+        .workspace_hint = std::nullopt,
+    });
     std::ostringstream diagnostics;
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
     const auto* target_after_move =
         find_placement(backend.state().applied_placements, second_runtime_window);
@@ -920,12 +895,10 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     YUCCA_EXPECT_TRUE(target_after_move->focused);
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     const auto* moved_on_source =
         find_placement(backend.state().applied_placements, second_runtime_window);
@@ -938,12 +911,10 @@ bindsym $mod+Shift+2 move container to workspace $ws2
 
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     const auto* moved_after_return =
         find_placement(backend.state().applied_placements, second_runtime_window);
@@ -997,25 +968,21 @@ bindsym $mod+3 workspace $ws3
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+3",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+3",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string{"3:Code"});
 
     // Slow-launching app appears as a pending window on 3:Code (no
     // title yet). workspace_hint matches the OS desktop.
     auto pending_facts = normal_window("");
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = launching,
-            .facts = pending_facts,
-            .workspace_hint = std::string{"3:Code"},
-        }
-    );
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = launching,
+        .facts = pending_facts,
+        .workspace_hint = std::string{"3:Code"},
+    });
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     // Still pending -> not yet in the engine, but we should have
     // recorded its intent.
@@ -1023,12 +990,10 @@ bindsym $mod+3 workspace $ws3
 
     // User switches to 1:Main while the app keeps loading.
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string{"1:Main"});
 
@@ -1120,12 +1085,10 @@ bindsym $mod+2 workspace $ws2
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(second_runtime_window));
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string{"2:Internet"});
     backend.state().windows[1].facts.cloaked = true;
@@ -1183,20 +1146,16 @@ bindsym $mod+Shift+q kill
 
     // Focus the soon-to-be-killed window so the bound `kill` command
     // targets it instead of the other one.
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod1+l",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod1+l",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod1+Shift+q",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod1+Shift+q",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     // Backend received the kill request: this is the contract regardless
     // of whether the HWND actually honored it.
@@ -1233,13 +1192,11 @@ bindsym $mod+Shift+q kill
     YUCCA_EXPECT_TRUE(
         controller.handle_event(WindowDestroyedEvent{.window = second_runtime_window}).has_value()
     );
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = second_runtime_window,
-            .facts = normal_window("brand new content"),
-            .workspace_hint = std::nullopt,
-        }
-    );
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = second_runtime_window,
+        .facts = normal_window("brand new content"),
+        .workspace_hint = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(second_runtime_window));
 
@@ -1275,13 +1232,14 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
         },
         NativeWindowSnapshot{
             .id = second_runtime_window,
-            .facts = WindowFacts{
-                .visible = true,
-                .alt_tab_window = true,
-                .process_name = "ms-teams.exe",
-                .class_name = "TeamsWebView",
-                .title = "Calendar | Microsoft Teams",
-            },
+            .facts =
+                WindowFacts{
+                    .visible = true,
+                    .alt_tab_window = true,
+                    .process_name = "ms-teams.exe",
+                    .class_name = "TeamsWebView",
+                    .title = "Calendar | Microsoft Teams",
+                },
             .workspace_hint = std::nullopt,
         },
     };
@@ -1325,13 +1283,14 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
         backend.state().windows.begin(),
         NativeWindowSnapshot{
             .id = first_runtime_window,
-            .facts = WindowFacts{
-                .visible = true,
-                .alt_tab_window = true,
-                .process_name = "ms-teams.exe",
-                .class_name = "TeamsWebView",
-                .title = "Microsoft Teams",
-            },
+            .facts =
+                WindowFacts{
+                    .visible = true,
+                    .alt_tab_window = true,
+                    .process_name = "ms-teams.exe",
+                    .class_name = "TeamsWebView",
+                    .title = "Microsoft Teams",
+                },
             .workspace_hint = std::nullopt,
         }
     );
@@ -1362,12 +1321,10 @@ bindsym $mod+2 workspace $ws2
     const auto initial_apply_count = backend.state().apply_layout_count;
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, initial_apply_count);
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), initial_sync_count);
@@ -1397,24 +1354,20 @@ bindsym $mod+2 workspace $ws2
     backend.state().fail_workspace_sync = true;
     const auto syncs_before_failure = backend.state().synced_workspace_batches.size();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), syncs_before_failure + 1U);
 
     backend.state().fail_workspace_sync = false;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), syncs_before_failure + 2U);
     const auto active_sync = std::ranges::find_if(
@@ -1449,42 +1402,34 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"1:Main"});
     backend.state().call_log.clear();
     backend.state().applied_placements.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowFocusedEvent{
-                                  .window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(WindowFocusedEvent{
+                              .window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"1:Main"});
     YUCCA_EXPECT_TRUE(backend.state().call_log.empty());
     YUCCA_EXPECT_TRUE(backend.state().applied_placements.empty());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WorkspaceActivatedEvent{
-                                  .name = "2:Internet",
-                              }
-                          )
+                          .handle_event(WorkspaceActivatedEvent{
+                              .name = "2:Internet",
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{2});
@@ -1519,49 +1464,39 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = second_runtime_window,
-                                  .minimized = true,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = second_runtime_window,
+                              .minimized = true,
+                          })
                           .has_value());
     backend.state().call_log.clear();
     backend.state().applied_placements.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowFocusedEvent{
-                                  .window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(WindowFocusedEvent{
+                              .window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"1:Main"});
     YUCCA_EXPECT_TRUE(backend.state().call_log.empty());
     YUCCA_EXPECT_TRUE(backend.state().applied_placements.empty());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WorkspaceActivatedEvent{
-                                  .name = "2:Internet",
-                              }
-                          )
+                          .handle_event(WorkspaceActivatedEvent{
+                              .name = "2:Internet",
+                          })
                           .has_value());
     const auto* const second =
         find_placement(backend.state().applied_placements, second_runtime_window);
@@ -1589,43 +1524,35 @@ bindsym $mod+h focus left
     );
 
     FakeBackend backend;
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = third_runtime_window,
-            .facts = normal_window("three"),
-            .workspace_hint = std::nullopt,
-        }
-    );
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = third_runtime_window,
+        .facts = normal_window("three"),
+        .workspace_hint = std::nullopt,
+    });
     std::ostringstream diagnostics;
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+1",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+1",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
@@ -1641,24 +1568,20 @@ bindsym $mod+h focus left
     YUCCA_EXPECT_EQ(main->windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(main->windows.front().id, third_runtime_window);
     YUCCA_EXPECT_EQ(internet->windows.size(), std::size_t{2});
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            internet->windows,
-            [](const ManagedWindow& window)
-            {
-                return window.id == first_runtime_window;
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            internet->windows,
-            [](const ManagedWindow& window)
-            {
-                return window.id == second_runtime_window;
-            }
-        )
-    );
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        internet->windows,
+        [](const ManagedWindow& window)
+        {
+            return window.id == first_runtime_window;
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        internet->windows,
+        [](const ManagedWindow& window)
+        {
+            return window.id == second_runtime_window;
+        }
+    ));
     const auto* moved_first =
         find_placement(backend.state().applied_placements, first_runtime_window);
     const auto* moved_second =
@@ -1677,12 +1600,10 @@ bindsym $mod+h focus left
     const auto syncs_before_focus = backend.state().synced_workspace_batches.size();
     const auto applies_before_focus = backend.state().apply_layout_count;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+h",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+h",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), syncs_before_focus);
@@ -1728,12 +1649,10 @@ bindsym $mod+Shift+2 move container to workspace $ws2
     backend.state().next_sync_failed_window_moves.push_back(second_runtime_window);
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Shift+2",
-                                  .foreground_window = second_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Shift+2",
+                              .foreground_window = second_runtime_window,
+                          })
                           .has_value());
 
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
@@ -1748,24 +1667,20 @@ bindsym $mod+Shift+2 move container to workspace $ws2
         std::filesystem::remove(config_path);
         return;
     }
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            main_after->windows,
-            [](const ManagedWindow& window)
-            {
-                return window.id == second_runtime_window;
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::none_of(
-            internet_after->windows,
-            [](const ManagedWindow& window)
-            {
-                return window.id == second_runtime_window;
-            }
-        )
-    );
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        main_after->windows,
+        [](const ManagedWindow& window)
+        {
+            return window.id == second_runtime_window;
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::none_of(
+        internet_after->windows,
+        [](const ManagedWindow& window)
+        {
+            return window.id == second_runtime_window;
+        }
+    ));
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
 
     const auto* const reverted_placement =
@@ -1801,11 +1716,9 @@ bindsym $mod+2 workspace $ws2
     backend.state().focused_windows.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WorkspaceActivatedEvent{
-                                  .name = "2:Internet",
-                              }
-                          )
+                          .handle_event(WorkspaceActivatedEvent{
+                              .name = "2:Internet",
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_TRUE(backend.state().call_log.size() >= 2U);
@@ -1825,11 +1738,9 @@ bindsym $mod+2 workspace $ws2
 
     const int apply_count = backend.state().apply_layout_count;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WorkspaceActivatedEvent{
-                                  .name = "2:Internet",
-                              }
-                          )
+                          .handle_event(WorkspaceActivatedEvent{
+                              .name = "2:Internet",
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, apply_count);
 
@@ -1855,24 +1766,20 @@ bindsym $mod+Right focus right
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+2",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+2",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     const auto syncs_before_focus = backend.state().synced_workspace_batches.size();
     const auto applies_before_focus = backend.state().apply_layout_count;
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod1+Right",
-                                  .foreground_window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod1+Right",
+                              .foreground_window = first_runtime_window,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), syncs_before_focus);
@@ -1891,12 +1798,10 @@ YUCCA_TEST(runtime_syncs_hotkey_commands_to_native_foreground)
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod4+Shift+q",
-            .foreground_window = first_runtime_window,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod4+Shift+q",
+        .foreground_window = first_runtime_window,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().killed_windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(backend.state().killed_windows[0], first_runtime_window);
@@ -1917,12 +1822,10 @@ YUCCA_TEST(runtime_strict_tiling_ignores_floating_commands)
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     backend.state().applied_placements.clear();
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod4+Shift+space",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod4+Shift+space",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_TRUE(backend.state().applied_placements.empty());
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("strict tiling"));
@@ -2019,15 +1922,13 @@ mode "resize" {
     YUCCA_EXPECT_EQ(backend.state().registered_hotkeys.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(backend.state().registered_hotkeys.front().key, std::string{"Mod4+r"});
     YUCCA_EXPECT_TRUE(!backend.state().registered_hotkeys.front().allow_repeat);
-    YUCCA_EXPECT_TRUE(
-        std::ranges::none_of(
-            backend.state().registered_hotkeys,
-            [](const HotkeyBinding& binding)
-            {
-                return binding.key == "Return";
-            }
-        )
-    );
+    YUCCA_EXPECT_TRUE(std::ranges::none_of(
+        backend.state().registered_hotkeys,
+        [](const HotkeyBinding& binding)
+        {
+            return binding.key == "Return";
+        }
+    ));
 
     backend.state().queued_events.emplace_back(
         HotkeyPressedEvent{.binding = "q", .foreground_window = std::nullopt}
@@ -2035,60 +1936,48 @@ mode "resize" {
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_TRUE(!controller.exit_requested());
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Return",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Return",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(controller.current_mode(), std::string_view{"default"});
 
-    backend.state().queued_events.emplace_back(
-        HotkeyPressedEvent{
-            .binding = "Mod4+r",
-            .foreground_window = std::nullopt,
-        }
-    );
+    backend.state().queued_events.emplace_back(HotkeyPressedEvent{
+        .binding = "Mod4+r",
+        .foreground_window = std::nullopt,
+    });
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(controller.current_mode(), std::string_view{"resize"});
     YUCCA_EXPECT_EQ(backend.state().registered_hotkeys.size(), std::size_t{4});
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            backend.state().registered_hotkeys,
-            [](const HotkeyBinding& binding)
-            {
-                return binding.key == "Escape";
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            backend.state().registered_hotkeys,
-            [](const HotkeyBinding& binding)
-            {
-                return binding.key == "Right" && !binding.allow_repeat;
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::any_of(
-            backend.state().registered_hotkeys,
-            [](const HotkeyBinding& binding)
-            {
-                return binding.key == "Return";
-            }
-        )
-    );
-    YUCCA_EXPECT_TRUE(
-        std::ranges::none_of(
-            backend.state().registered_hotkeys,
-            [](const HotkeyBinding& binding)
-            {
-                return binding.key == "Mod4+r";
-            }
-        )
-    );
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        backend.state().registered_hotkeys,
+        [](const HotkeyBinding& binding)
+        {
+            return binding.key == "Escape";
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        backend.state().registered_hotkeys,
+        [](const HotkeyBinding& binding)
+        {
+            return binding.key == "Right" && !binding.allow_repeat;
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::any_of(
+        backend.state().registered_hotkeys,
+        [](const HotkeyBinding& binding)
+        {
+            return binding.key == "Return";
+        }
+    ));
+    YUCCA_EXPECT_TRUE(std::ranges::none_of(
+        backend.state().registered_hotkeys,
+        [](const HotkeyBinding& binding)
+        {
+            return binding.key == "Mod4+r";
+        }
+    ));
 
     backend.state().queued_events.emplace_back(
         HotkeyPressedEvent{.binding = "q", .foreground_window = std::nullopt}
@@ -2183,10 +2072,10 @@ YUCCA_TEST(runtime_reconcile_handles_ignored_stale_and_non_primary_monitors)
             .primary = false,
         },
     };
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = WindowId{999},
-            .facts = WindowFacts{
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = WindowId{999},
+        .facts =
+            WindowFacts{
                 .visible = true,
                 .has_parent = false,
                 .has_owner = false,
@@ -2200,9 +2089,8 @@ YUCCA_TEST(runtime_reconcile_handles_ignored_stale_and_non_primary_monitors)
                 .class_name = "Shell_TrayWnd",
                 .title = "taskbar",
             },
-            .workspace_hint = std::nullopt,
-        }
-    );
+        .workspace_hint = std::nullopt,
+    });
 
     std::ostringstream diagnostics;
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
@@ -2301,15 +2189,12 @@ YUCCA_TEST(runtime_discovery_and_reconcile_bursts_do_not_steal_native_focus)
     backend.state().focused_windows.clear();
     backend.state().call_log.clear();
     backend.state().applied_placements.clear();
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{
-            .id = third_runtime_window,
-            .facts = normal_window("three"),
-            .workspace_hint = std::nullopt,
-        }
-    );
-    backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = third_runtime_window,
+        .facts = normal_window("three"),
+        .workspace_hint = std::nullopt,
+    });
+    backend.state().queued_events.emplace_back(WindowDiscoveredEvent{.window = third_runtime_window}
     );
     backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{.force = true});
@@ -2360,8 +2245,7 @@ YUCCA_TEST(runtime_handles_discovered_exit_command_and_empty_poll_events)
         controller.handle_event(WindowDiscoveredEvent{.window = WindowId{777}}).has_value()
     );
     YUCCA_EXPECT_TRUE(
-        controller.handle_event(
-                      CommandReceivedEvent{.command = Command{ReloadCommand{}}}
+        controller.handle_event(CommandReceivedEvent{.command = Command{ReloadCommand{}}}
         ).has_value()
     );
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
@@ -2403,8 +2287,7 @@ YUCCA_TEST(runtime_reload_command_rereads_config_from_disk)
     // see the new binding registered; if wired to
     // RequestReloadConfigEffect we will.
     YUCCA_EXPECT_TRUE(
-        controller.handle_event(
-                      CommandReceivedEvent{.command = Command{ReloadCommand{}}}
+        controller.handle_event(CommandReceivedEvent{.command = Command{ReloadCommand{}}}
         ).has_value()
     );
 
@@ -2511,12 +2394,10 @@ YUCCA_TEST(runtime_coalesces_reapply_bursts_but_preserves_later_forced_reapply)
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, initialized_applications + 1);
 
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{.force = false});
-    backend.state().queued_events.emplace_back(
-        WindowMinimizedChangedEvent{
-            .window = first_runtime_window,
-            .minimized = true,
-        }
-    );
+    backend.state().queued_events.emplace_back(WindowMinimizedChangedEvent{
+        .window = first_runtime_window,
+        .minimized = true,
+    });
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{});
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, initialized_applications + 3);
@@ -2543,9 +2424,11 @@ YUCCA_TEST(runtime_prunes_removed_windows_from_layout_diff_cache)
     }
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{1});
 
-    backend.state().windows.push_back(
-        NativeWindowSnapshot{.id = second_runtime_window, .facts = normal_window("two"), .workspace_hint = std::nullopt}
-    );
+    backend.state().windows.push_back(NativeWindowSnapshot{
+        .id = second_runtime_window,
+        .facts = normal_window("two"),
+        .workspace_hint = std::nullopt
+    });
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{2});
@@ -2570,11 +2453,9 @@ YUCCA_TEST(runtime_diffs_focus_only_layout_changes)
     backend.state().call_log.clear();
     backend.state().focused_windows.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowFocusedEvent{
-                                  .window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(WindowFocusedEvent{
+                              .window = first_runtime_window,
+                          })
                           .has_value());
 
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, layout_applications + 1);
@@ -2611,13 +2492,11 @@ YUCCA_TEST(runtime_drag_drop_moves_window_in_tree_without_reconcile)
     const int layout_applications = backend.state().apply_layout_count;
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowDragCompletedEvent{
-                                  .window = second_runtime_window,
-                                  .rectangle = Rect{10, 20, 500, 500},
-                                  .cursor = Point{250, 25},
-                              }
-                          )
+                          .handle_event(WindowDragCompletedEvent{
+                              .window = second_runtime_window,
+                              .rectangle = Rect{10, 20, 500, 500},
+                              .cursor = Point{250, 25},
+                          })
                           .has_value());
 
     YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, window_enumerations);
@@ -2645,12 +2524,10 @@ YUCCA_TEST(runtime_mouse_resize_updates_layout_weights_without_reconcile)
     const int layout_applications = backend.state().apply_layout_count;
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowResizeCompletedEvent{
-                                  .window = first_runtime_window,
-                                  .rectangle = Rect{10, 20, 700, 500},
-                              }
-                          )
+                          .handle_event(WindowResizeCompletedEvent{
+                              .window = first_runtime_window,
+                              .rectangle = Rect{10, 20, 700, 500},
+                          })
                           .has_value());
 
     YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, window_enumerations);
@@ -2680,12 +2557,10 @@ YUCCA_TEST(runtime_mouse_resize_does_not_retry_dirty_workspace_sync)
     backend.state().applied_placements.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowResizeCompletedEvent{
-                                  .window = first_runtime_window,
-                                  .rectangle = Rect{10, 20, 700, 500},
-                              }
-                          )
+                          .handle_event(WindowResizeCompletedEvent{
+                              .window = first_runtime_window,
+                              .rectangle = Rect{10, 20, 700, 500},
+                          })
                           .has_value());
 
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), sync_count);
@@ -2708,13 +2583,11 @@ YUCCA_TEST(runtime_drag_drop_snaps_back_when_cursor_is_far_from_targets)
     const int layout_applications = backend.state().apply_layout_count;
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowDragCompletedEvent{
-                                  .window = first_runtime_window,
-                                  .rectangle = Rect{10, 20, 500, 500},
-                                  .cursor = Point{5000, 5000},
-                              }
-                          )
+                          .handle_event(WindowDragCompletedEvent{
+                              .window = first_runtime_window,
+                              .rectangle = Rect{10, 20, 500, 500},
+                              .cursor = Point{5000, 5000},
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, layout_applications + 1);
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
@@ -2737,13 +2610,11 @@ YUCCA_TEST(runtime_drag_drop_handles_direction_edges_and_missing_targets)
         YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
         YUCCA_EXPECT_TRUE(controller
-                              .handle_event(
-                                  WindowDragCompletedEvent{
-                                      .window = second_runtime_window,
-                                      .rectangle = Rect{10, 20, 500, 500},
-                                      .cursor = Point{250, 519},
-                                  }
-                              )
+                              .handle_event(WindowDragCompletedEvent{
+                                  .window = second_runtime_window,
+                                  .rectangle = Rect{10, 20, 500, 500},
+                                  .cursor = Point{250, 519},
+                              })
                               .has_value());
         YUCCA_EXPECT_EQ(backend.state().applied_placements.front().window, first_runtime_window);
     }
@@ -2755,13 +2626,11 @@ YUCCA_TEST(runtime_drag_drop_handles_direction_edges_and_missing_targets)
         YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
         YUCCA_EXPECT_TRUE(controller
-                              .handle_event(
-                                  WindowDragCompletedEvent{
-                                      .window = second_runtime_window,
-                                      .rectangle = Rect{10, 20, 500, 500},
-                                      .cursor = Point{510, 250},
-                                  }
-                              )
+                              .handle_event(WindowDragCompletedEvent{
+                                  .window = second_runtime_window,
+                                  .rectangle = Rect{10, 20, 500, 500},
+                                  .cursor = Point{510, 250},
+                              })
                               .has_value());
         YUCCA_EXPECT_EQ(backend.state().applied_placements.front().window, first_runtime_window);
     }
@@ -2773,13 +2642,11 @@ YUCCA_TEST(runtime_drag_drop_handles_direction_edges_and_missing_targets)
         YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
         YUCCA_EXPECT_TRUE(controller
-                              .handle_event(
-                                  WindowDragCompletedEvent{
-                                      .window = first_runtime_window,
-                                      .rectangle = Rect{10, 20, 500, 500},
-                                      .cursor = Point{509, 250},
-                                  }
-                              )
+                              .handle_event(WindowDragCompletedEvent{
+                                  .window = first_runtime_window,
+                                  .rectangle = Rect{10, 20, 500, 500},
+                                  .cursor = Point{509, 250},
+                              })
                               .has_value());
         YUCCA_EXPECT_EQ(backend.state().applied_placements.front().window, first_runtime_window);
     }
@@ -2793,13 +2660,11 @@ YUCCA_TEST(runtime_drag_drop_handles_direction_edges_and_missing_targets)
         backend.state().applied_placements.clear();
 
         YUCCA_EXPECT_TRUE(controller
-                              .handle_event(
-                                  WindowDragCompletedEvent{
-                                      .window = first_runtime_window,
-                                      .rectangle = Rect{10, 20, 500, 500},
-                                      .cursor = Point{5000, 5000},
-                                  }
-                              )
+                              .handle_event(WindowDragCompletedEvent{
+                                  .window = first_runtime_window,
+                                  .rectangle = Rect{10, 20, 500, 500},
+                                  .cursor = Point{5000, 5000},
+                              })
                               .has_value());
         YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{1});
         YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
@@ -2823,32 +2688,26 @@ YUCCA_TEST(runtime_ignores_unknown_window_state_events)
         controller.handle_event(WindowFocusedEvent{.window = WindowId{909}}).has_value()
     );
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = WindowId{909},
-                                  .minimized = true,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = WindowId{909},
+                              .minimized = true,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMaximizedChangedEvent{
-                                  .window = WindowId{909},
-                                  .maximized = true,
-                              }
-                          )
+                          .handle_event(WindowMaximizedChangedEvent{
+                              .window = WindowId{909},
+                              .maximized = true,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, layout_applications);
 
     WindowManagerController uninitialized{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(uninitialized
-                          .handle_event(
-                              WindowDragCompletedEvent{
-                                  .window = first_runtime_window,
-                                  .rectangle = Rect{10, 20, 500, 500},
-                                  .cursor = Point{250, 25},
-                              }
-                          )
+                          .handle_event(WindowDragCompletedEvent{
+                              .window = first_runtime_window,
+                              .rectangle = Rect{10, 20, 500, 500},
+                              .cursor = Point{250, 25},
+                          })
                           .has_value());
 
     std::filesystem::remove(config_path);
@@ -2886,12 +2745,10 @@ YUCCA_TEST(runtime_minimizes_windows_and_reflows_layout)
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .minimized = true,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = first_runtime_window,
+                              .minimized = true,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{2});
     YUCCA_EXPECT_EQ(backend.state().applied_placements[0].window, second_runtime_window);
@@ -2902,12 +2759,10 @@ YUCCA_TEST(runtime_minimizes_windows_and_reflows_layout)
     YUCCA_EXPECT_TRUE(backend.state().applied_placements[1].minimized);
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .minimized = false,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = first_runtime_window,
+                              .minimized = false,
+                          })
                           .has_value());
     YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{2});
     YUCCA_EXPECT_EQ(backend.state().applied_placements[0].window, first_runtime_window);
@@ -2929,12 +2784,10 @@ YUCCA_TEST(runtime_minimized_reconcile_and_restore_do_not_duplicate_windows)
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .minimized = true,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = first_runtime_window,
+                              .minimized = true,
+                          })
                           .has_value());
     backend.state().windows.front().facts.minimized = true;
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
@@ -2947,12 +2800,10 @@ YUCCA_TEST(runtime_minimized_reconcile_and_restore_do_not_duplicate_windows)
 
     backend.state().windows.front().facts.minimized = false;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .minimized = false,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = first_runtime_window,
+                              .minimized = false,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     const auto* restored = find_placement(backend.state().applied_placements, first_runtime_window);
@@ -2976,19 +2827,15 @@ YUCCA_TEST(runtime_focus_event_does_not_restore_minimized_window)
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMinimizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .minimized = true,
-                              }
-                          )
+                          .handle_event(WindowMinimizedChangedEvent{
+                              .window = first_runtime_window,
+                              .minimized = true,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowFocusedEvent{
-                                  .window = first_runtime_window,
-                              }
-                          )
+                          .handle_event(WindowFocusedEvent{
+                              .window = first_runtime_window,
+                          })
                           .has_value());
 
     const auto minimized = std::ranges::find_if(
@@ -3029,12 +2876,10 @@ YUCCA_TEST(runtime_native_maximize_enters_workspace_fullscreen)
     backend.state().applied_placements.clear();
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMaximizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .maximized = true,
-                              }
-                          )
+                          .handle_event(WindowMaximizedChangedEvent{
+                              .window = first_runtime_window,
+                              .maximized = true,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
     // After maximize: the first window must end up STRICTLY larger
@@ -3057,12 +2902,10 @@ YUCCA_TEST(runtime_native_maximize_enters_workspace_fullscreen)
     // tiled layout.
     backend.state().applied_placements.clear();
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              WindowMaximizedChangedEvent{
-                                  .window = first_runtime_window,
-                                  .maximized = false,
-                              }
-                          )
+                          .handle_event(WindowMaximizedChangedEvent{
+                              .window = first_runtime_window,
+                              .maximized = false,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
     const auto* first_restored =
@@ -3098,34 +2941,28 @@ bindsym Mod4+r reload
 
     backend.state().fail_focus = true;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod4+l",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod4+l",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("focus failed"));
 
     backend.state().fail_kill = true;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod4+q",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod4+q",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("close failed"));
 
     backend.state().fail_process = true;
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod4+Return",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod4+Return",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("exec failed"));
 
@@ -3135,12 +2972,10 @@ bindsym Mod4+r reload
     backend.state().fail_layout = false;
     backend.state().fail_monitors = true;
     YUCCA_EXPECT_TRUE(!controller
-                           .handle_event(
-                               HotkeyPressedEvent{
-                                   .binding = "Mod4+r",
-                                   .foreground_window = std::nullopt,
-                               }
-                           )
+                           .handle_event(HotkeyPressedEvent{
+                               .binding = "Mod4+r",
+                               .foreground_window = std::nullopt,
+                           })
                            .has_value());
 
     backend.state().fail_monitors = false;
@@ -3174,12 +3009,10 @@ exec startup-app
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("startup exec failed"));
 
     YUCCA_EXPECT_TRUE(controller
-                          .handle_event(
-                              HotkeyPressedEvent{
-                                  .binding = "Mod4+q",
-                                  .foreground_window = std::nullopt,
-                              }
-                          )
+                          .handle_event(HotkeyPressedEvent{
+                              .binding = "Mod4+q",
+                              .foreground_window = std::nullopt,
+                          })
                           .has_value());
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("command failed"));
 

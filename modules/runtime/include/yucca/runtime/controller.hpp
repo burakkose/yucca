@@ -97,15 +97,14 @@ private:
         bool sync_workspaces
     );
 
-    [[nodiscard]] std::vector<platform::WorkspaceDesktopSnapshot>
-    workspace_desktop_snapshot() const;
+    [[nodiscard]] std::vector<platform::WorkspaceDesktopSnapshot> workspace_desktop_snapshot(
+    ) const;
 
     [[nodiscard]] bool workspace_desktop_snapshot_changed(
         std::span<const platform::WorkspaceDesktopSnapshot> snapshot
     ) const;
 
-    [[nodiscard]] std::optional<std::string_view> workspace_name_for_window(
-        core::WindowId window
+    [[nodiscard]] std::optional<std::string_view> workspace_name_for_window(core::WindowId window
     ) const noexcept;
 
     [[nodiscard]] bool window_is_in_active_workspace(core::WindowId window) const noexcept;

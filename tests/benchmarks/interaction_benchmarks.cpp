@@ -106,10 +106,9 @@ template<typename Function>
 
 void print_result(const BenchmarkResult& result)
 {
-    const auto per_iteration =
-        result.iterations == 0U
-            ? 0.0
-            : static_cast<double>(result.elapsed.count()) / static_cast<double>(result.iterations);
+    const auto per_iteration = result.iterations == 0U ? 0.0
+                                                       : static_cast<double>(result.elapsed.count()
+                                                         ) / static_cast<double>(result.iterations);
     std::cout << result.name << ": " << result.iterations << " iterations, "
               << result.elapsed.count() << " ns total, " << per_iteration
               << " ns/iteration, checksum " << result.checksum << '\n';
@@ -175,13 +174,11 @@ public:
         results.reserve(bindings.size());
         for(const auto& binding : bindings)
         {
-            results.push_back(
-                HotkeyRegistrationResult{
-                    .key = binding.key,
-                    .registered = true,
-                    .message = {},
-                }
-            );
+            results.push_back(HotkeyRegistrationResult{
+                .key = binding.key,
+                .registered = true,
+                .message = {},
+            });
         }
         return results;
     }
@@ -205,8 +202,7 @@ public:
     }
 
     [[nodiscard]] static std::expected<std::optional<std::string>, BackendError>
-    current_native_workspace(
-        std::span<const WorkspaceDesktopSnapshot> /*unused*/
+    current_native_workspace(std::span<const WorkspaceDesktopSnapshot> /*unused*/
     )
     {
         return std::optional<std::string>{};
@@ -223,13 +219,11 @@ public:
         results.reserve(placements.size());
         for(const auto& placement : placements)
         {
-            results.push_back(
-                PlacementResult{
-                    .window = placement.window,
-                    .applied = true,
-                    .message = {},
-                }
-            );
+            results.push_back(PlacementResult{
+                .window = placement.window,
+                .applied = true,
+                .message = {},
+            });
         }
         return results;
     }
@@ -373,13 +367,11 @@ public:
     backend.windows.reserve(12U);
     for(std::size_t index = 0; index < 12U; ++index)
     {
-        backend.windows.push_back(
-            NativeWindowSnapshot{
-                .id = WindowId{index + 1U},
-                .facts = normal_window("bench-" + std::to_string(index)),
-                .workspace_hint = std::nullopt,
-            }
-        );
+        backend.windows.push_back(NativeWindowSnapshot{
+            .id = WindowId{index + 1U},
+            .facts = normal_window("bench-" + std::to_string(index)),
+            .workspace_hint = std::nullopt,
+        });
     }
     return backend;
 }
@@ -418,12 +410,10 @@ public:
         [&](std::size_t index)
         {
             const auto* const binding = index % 2U == 0U ? "Mod1+1" : "Mod1+2";
-            if(auto handled = controller.handle_event(
-                   HotkeyPressedEvent{
-                       .binding = binding,
-                       .foreground_window = std::nullopt,
-                   }
-               );
+            if(auto handled = controller.handle_event(HotkeyPressedEvent{
+                   .binding = binding,
+                   .foreground_window = std::nullopt,
+               });
                !handled)
             {
                 throw std::runtime_error{handled.error().message};
@@ -448,17 +438,15 @@ public:
         runtime_iterations,
         [&](std::size_t index)
         {
-            if(auto handled = controller.handle_event(
-                   WindowDragCompletedEvent{
-                       .window = WindowId{1},
-                       .rectangle = Rect{100, 100, 640, 480},
-                       .cursor =
-                           Point{
-                               .x = 10'000 + static_cast<int>(index % 17U),
-                               .y = 10'000,
-                           },
-                   }
-               );
+            if(auto handled = controller.handle_event(WindowDragCompletedEvent{
+                   .window = WindowId{1},
+                   .rectangle = Rect{100, 100, 640, 480},
+                   .cursor =
+                       Point{
+                           .x = 10'000 + static_cast<int>(index % 17U),
+                           .y = 10'000,
+                       },
+               });
                !handled)
             {
                 throw std::runtime_error{handled.error().message};

@@ -29,9 +29,9 @@ template<typename... Handlers>
 class Visitor final
 {
 public:
-    constexpr explicit Visitor(Handlers... handlers) noexcept(
-        (std::is_nothrow_move_constructible_v<Handlers> && ...)
-    ) : m_handlers{std::move(handlers)...}
+    constexpr explicit Visitor(Handlers... handlers
+    ) noexcept((std::is_nothrow_move_constructible_v<Handlers> && ...)) :
+        m_handlers{std::move(handlers)...}
     {
     }
 

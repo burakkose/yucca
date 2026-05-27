@@ -67,8 +67,7 @@ bool command_is_initial_startup(const core::Command& command)
 namespace
 {
 
-[[nodiscard]] std::optional<std::string_view> workspace_name_for(
-    const core::Command& command
+[[nodiscard]] std::optional<std::string_view> workspace_name_for(const core::Command& command
 ) noexcept
 {
     if(const auto* workspace = std::get_if<core::WorkspaceCommand>(&command);
@@ -217,12 +216,10 @@ std::vector<platform::HotkeyBinding> unique_hotkey_bindings(
         );
         if(!duplicate)
         {
-            hotkeys.push_back(
-                platform::HotkeyBinding{
-                    .key = binding.key,
-                    .allow_repeat = false,
-                }
-            );
+            hotkeys.push_back(platform::HotkeyBinding{
+                .key = binding.key,
+                .allow_repeat = false,
+            });
         }
     }
     return hotkeys;

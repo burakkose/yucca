@@ -27,12 +27,10 @@ std::expected<std::vector<Effect>, Error> LayoutEngine::apply_command(const Comm
         Visitor{
             [&](const ExecCommand& exec) -> Result
             {
-                return one_effect(
-                    RunProcessEffect{
-                        .command_line = exec.command_line,
-                        .always = exec.always,
-                    }
-                );
+                return one_effect(RunProcessEffect{
+                    .command_line = exec.command_line,
+                    .always = exec.always,
+                });
             },
             [&](const ReloadCommand&) -> Result
             {

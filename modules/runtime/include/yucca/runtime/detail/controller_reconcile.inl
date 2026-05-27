@@ -315,10 +315,8 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
         {
             workspace_name = *plan.workspace_name;
         }
-        else if(
-            const auto intended = m_intended_workspace_for_window.find(snapshot.id);
-            intended != m_intended_workspace_for_window.end() && !intended->second.empty()
-        )
+        else if(const auto intended = m_intended_workspace_for_window.find(snapshot.id);
+                intended != m_intended_workspace_for_window.end() && !intended->second.empty())
         {
             workspace_name = intended->second;
         }

@@ -47,8 +47,7 @@ struct WindowInsertionPlan final
 
 [[nodiscard]] std::vector<std::string> configured_workspace_names(const config::Config& config);
 
-[[nodiscard]] std::optional<std::string_view> initial_workspace_name(
-    const config::Config& config
+[[nodiscard]] std::optional<std::string_view> initial_workspace_name(const config::Config& config
 ) noexcept;
 
 [[nodiscard]] WindowInsertionPlan insertion_plan_for(

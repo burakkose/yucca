@@ -145,12 +145,10 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 {
                     return {};
                 }
-                auto effects = m_layout.apply_command(
-                    core::WorkspaceCommand{
-                        .selector = core::WorkspaceSelector::named,
-                        .name = workspace.name,
-                    }
-                );
+                auto effects = m_layout.apply_command(core::WorkspaceCommand{
+                    .selector = core::WorkspaceSelector::named,
+                    .name = workspace.name,
+                });
                 if(!effects)
                 {
                     return std::unexpected{

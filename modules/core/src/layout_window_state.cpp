@@ -67,14 +67,12 @@ std::expected<void, Error> LayoutEngine::insert_window(
 {
     if(!window)
     {
-        return std::unexpected{
-            make_error(ErrorCode::invalid_argument, "window id must be non-zero")
+        return std::unexpected{make_error(ErrorCode::invalid_argument, "window id must be non-zero")
         };
     }
     if(is_managed(window))
     {
-        return std::unexpected{
-            make_error(ErrorCode::duplicate_window, "window is already managed")
+        return std::unexpected{make_error(ErrorCode::duplicate_window, "window is already managed")
         };
     }
     const auto workspace_index =
@@ -84,18 +82,16 @@ std::expected<void, Error> LayoutEngine::insert_window(
     workspace.windows.reserve(window_index + 1U);
     m_window_locations.reserve(m_window_locations.size() + 1U);
     set_location(window, workspace_index, window_index);
-    workspace.windows.push_back(
-        ManagedWindow{
-            .id = window,
-            .floating = floating,
-            .fullscreen_mode = FullscreenMode::none,
-            .minimized = false,
-            .floating_rectangle = centered_floating_rect(m_work_area),
-            .marks = {},
-            .border_style_override = std::nullopt,
-            .border_width_override = std::nullopt,
-        }
-    );
+    workspace.windows.push_back(ManagedWindow{
+        .id = window,
+        .floating = floating,
+        .fullscreen_mode = FullscreenMode::none,
+        .minimized = false,
+        .floating_rectangle = centered_floating_rect(m_work_area),
+        .marks = {},
+        .border_style_override = std::nullopt,
+        .border_width_override = std::nullopt,
+    });
     if(!floating)
     {
         append_tiled_window(workspace_index, window);
@@ -124,10 +120,8 @@ void LayoutEngine::remove_window(WindowId window)
     {
         workspace.workspace_fullscreen_window.reset();
     }
-    else if(
-        managed_to_remove.fullscreen_mode == FullscreenMode::global && m_global_fullscreen_window
-        && *m_global_fullscreen_window == window
-    )
+    else if(managed_to_remove.fullscreen_mode == FullscreenMode::global
+            && m_global_fullscreen_window && *m_global_fullscreen_window == window)
     {
         m_global_fullscreen_window.reset();
     }

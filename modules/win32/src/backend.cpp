@@ -1230,12 +1230,10 @@ struct Win32Backend::Impl final
                 auto binding = self->hotkeys.key_for(static_cast<int>(word_param));
                 if(binding)
                 {
-                    static_cast<void>(self->enqueue(
-                        core::HotkeyPressedEvent{
-                            .binding = std::move(*binding),
-                            .foreground_window = self->foreground_window_id(),
-                        }
-                    ));
+                    static_cast<void>(self->enqueue(core::HotkeyPressedEvent{
+                        .binding = std::move(*binding),
+                        .foreground_window = self->foreground_window_id(),
+                    }));
                 }
                 return 0;
             }
@@ -1406,12 +1404,10 @@ struct Win32Backend::Impl final
             {
                 if(const auto id = self->windows.known_id_for(window))
                 {
-                    static_cast<void>(self->enqueue(
-                        core::WindowMinimizedChangedEvent{
-                            .window = *id,
-                            .minimized = event == EVENT_SYSTEM_MINIMIZESTART,
-                        }
-                    ));
+                    static_cast<void>(self->enqueue(core::WindowMinimizedChangedEvent{
+                        .window = *id,
+                        .minimized = event == EVENT_SYSTEM_MINIMIZESTART,
+                    }));
                 }
                 return;
             }
@@ -1486,8 +1482,7 @@ struct Win32Backend::Impl final
 
     Impl() : instance_lock{SingleInstanceLock::create(instance_mutex_name)}
     {
-        static_cast<void>(
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        static_cast<void>(SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         );
         message_window = MessageWindow::create(message_window_class, &Impl::window_proc, this);
         focus_border = FocusBorderOverlay::create();
@@ -1499,8 +1494,7 @@ struct Win32Backend::Impl final
         tab_bar.set_focus_callback(
             [this](core::WindowId clicked)
             {
-                static_cast<void>(
-                    enqueue(core::Event{core::WindowFocusedEvent{.window = clicked}})
+                static_cast<void>(enqueue(core::Event{core::WindowFocusedEvent{.window = clicked}})
                 );
                 static_cast<void>(PostMessageW(message_window.native_handle(), WM_NULL, 0, 0));
             }
@@ -1650,13 +1644,11 @@ std::expected<std::vector<platform::NativeWindowSnapshot>, platform::BackendErro
         state->seen.insert(native.native_handle());
         auto workspace_hint =
             state->backend->virtual_desktops.workspace_for_window(native.native_handle());
-        state->windows.push_back(
-            platform::NativeWindowSnapshot{
-                .id = *id,
-                .facts = std::move(*facts),
-                .workspace_hint = std::move(workspace_hint),
-            }
-        );
+        state->windows.push_back(platform::NativeWindowSnapshot{
+            .id = *id,
+            .facts = std::move(*facts),
+            .workspace_hint = std::move(workspace_hint),
+        });
         return TRUE;
     };
 
@@ -1728,13 +1720,11 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
         const RECT effective_work =
             (is_primary && state->primary_tray_hidden) ? info.rcMonitor : info.rcWork;
 
-        state->monitors.push_back(
-            platform::MonitorSnapshot{
-                .id = core::MonitorId{reinterpret_cast<std::uintptr_t>(monitor)},
-                .work_area = rect_from_win32(effective_work),
-                .primary = is_primary,
-            }
-        );
+        state->monitors.push_back(platform::MonitorSnapshot{
+            .id = core::MonitorId{reinterpret_cast<std::uintptr_t>(monitor)},
+            .work_area = rect_from_win32(effective_work),
+            .primary = is_primary,
+        });
         return TRUE;
     };
 
@@ -1761,13 +1751,11 @@ Win32Backend::register_hotkeys(std::span<const platform::HotkeyBinding> bindings
         const auto parsed = parse_hotkey(binding.key);
         if(!parsed)
         {
-            results.push_back(
-                platform::HotkeyRegistrationResult{
-                    .key = binding.key,
-                    .registered = false,
-                    .message = "unsupported key syntax",
-                }
-            );
+            results.push_back(platform::HotkeyRegistrationResult{
+                .key = binding.key,
+                .registered = false,
+                .message = "unsupported key syntax",
+            });
             continue;
         }
 
@@ -1939,14 +1927,12 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
                 };
                 continue;
             }
-            deferred.push_back(
-                DeferredPlacement{
-                    .index = index,
-                    .placement = placement,
-                    .window = *window,
-                    .target = prepared.target,
-                }
-            );
+            deferred.push_back(DeferredPlacement{
+                .index = index,
+                .placement = placement,
+                .window = *window,
+                .target = prepared.target,
+            });
             continue;
         }
 
