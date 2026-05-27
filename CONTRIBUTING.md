@@ -28,6 +28,16 @@ On Windows, with LLVM-MinGW UCRT on PATH:
 `build.ps1` is the Windows-native mirror of the Makefile; run
 `.\build.ps1 help` to see every target.
 
+## Required tools
+
+- CMake 3.28+ and Ninja.
+- Linux / WSL: GCC and `clang-format-19` or newer. Ubuntu 24.04's default
+  `clang-format` package (`clang-format-18`) does not understand keys used
+  in `.clang-format` such as `BreakAfterReturnType: ExceptShortType`; install
+  `clang-format-19` instead (`sudo apt-get install clang-format-19`).
+- Windows: LLVM-MinGW UCRT (ships a recent `clang`, `clang-tidy`, and
+  `clang-format` in one bundle, so no extra version pinning is needed).
+
 ## Where things live
 
 ```text
