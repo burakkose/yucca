@@ -1,6 +1,5 @@
 #include "yucca/core/command.hpp"
 
-#include <cstddef>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -8,6 +7,7 @@
 
 #ifdef _WIN32
     #include <array>
+    #include <cstddef>
     #include <expected>
 
     #include "yucca/ipc/ipc.hpp"

@@ -143,11 +143,12 @@ void WindowManagerController<Backend>::adopt_current_native_workspace()
         note("native workspace probe failed: " + hint.error().message);
         return;
     }
-    if(!hint->has_value() || (*hint)->empty())
+    const auto& maybe_name = *hint;
+    if(!maybe_name.has_value() || maybe_name->empty())
     {
         return;
     }
-    const auto name = std::string_view{**hint};
+    const auto name = std::string_view{*maybe_name};
     if(m_layout.active_workspace() == name)
     {
         return;

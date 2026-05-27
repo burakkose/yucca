@@ -1,6 +1,11 @@
+#include "yucca/core/command.hpp"
 #include "yucca/core/types.hpp"
 
-#include <string_view>
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
 
 // Toolchain detection: the private-access tests below use a
 // `#define private public` trick to reach LayoutEngine internals
@@ -12,6 +17,8 @@
 // portable.
 #ifdef _WIN32
     #include "yucca/core/layout.hpp"
+
+    #include <string_view>
 #else
     #if defined(__clang__)
         #pragma clang diagnostic push
@@ -172,7 +179,7 @@ YUCCA_TEST(layout_internal_rejects_invalid_paths)
     YUCCA_EXPECT_TRUE(!engine.remove_node_at_path(tree, missing_child, true).has_value());
     YUCCA_EXPECT_TRUE(!engine.path_to_window(*tree, second_window).has_value());
 
-    Workspace workspace{
+    const Workspace workspace{
         .id = NodeId{},
         .name = "1",
         .split_axis = Axis::horizontal,
@@ -198,7 +205,7 @@ YUCCA_TEST(layout_internal_rejects_invalid_paths)
 
 YUCCA_TEST(layout_internal_relative_insertion_covers_root_and_empty_trees)
 {
-    LayoutEngine engine{work_area};
+    const LayoutEngine engine{work_area};
 
     std::optional<LayoutEngine::LayoutNode> empty_tree;
     YUCCA_EXPECT_TRUE(engine.insert_node_relative_to(

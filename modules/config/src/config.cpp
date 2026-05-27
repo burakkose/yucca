@@ -1151,29 +1151,29 @@ template<auto Apply>
 /// keeping longer-first ordering makes the precedence visible at the
 /// call site rather than relying on the helper's word-boundary check).
 constexpr std::array<Directive, 12> directives{{
-    Directive{"set", &handle_set},
-    Directive{"bindsym", &handle_bindsym},
-    Directive{"exec_always", &handle_exec},
-    Directive{"exec", &handle_exec},
-    Directive{"for_window", &handle_for_window},
-    Directive{"assign", &handle_assign},
+    Directive{.keyword = "set", .handler = &handle_set},
+    Directive{.keyword = "bindsym", .handler = &handle_bindsym},
+    Directive{.keyword = "exec_always", .handler = &handle_exec},
+    Directive{.keyword = "exec", .handler = &handle_exec},
+    Directive{.keyword = "for_window", .handler = &handle_for_window},
+    Directive{.keyword = "assign", .handler = &handle_assign},
     Directive{
-        "gaps",
-        &handle_expanded_config_directive<apply_gaps_directive>,
+        .keyword = "gaps",
+        .handler = &handle_expanded_config_directive<apply_gaps_directive>,
     },
     Directive{
-        "default_border",
-        &handle_expanded_config_directive<apply_border_directive>,
+        .keyword = "default_border",
+        .handler = &handle_expanded_config_directive<apply_border_directive>,
     },
     Directive{
-        "client.focused",
-        &handle_expanded_config_directive<apply_client_focused_directive>,
+        .keyword = "client.focused",
+        .handler = &handle_expanded_config_directive<apply_client_focused_directive>,
     },
-    Directive{"floating_minimum_size", &handle_floating_min_size},
-    Directive{"floating_maximum_size", &handle_floating_max_size},
+    Directive{.keyword = "floating_minimum_size", .handler = &handle_floating_min_size},
+    Directive{.keyword = "floating_maximum_size", .handler = &handle_floating_max_size},
     Directive{
-        "floating_modifier",
-        &handle_expanded_config_directive<apply_floating_modifier_directive>,
+        .keyword = "floating_modifier",
+        .handler = &handle_expanded_config_directive<apply_floating_modifier_directive>,
     },
 }};
 

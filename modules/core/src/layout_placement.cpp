@@ -63,6 +63,10 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
 {
     placements.clear();
     const auto& workspace = active_workspace_state();
+    // std::ranges::fold_left is provided by <algorithm> (already included), but
+    // clang-tidy's include-cleaner mapping does not yet know about the C++23
+    // ranges fold algorithms.
+    // NOLINTNEXTLINE(misc-include-cleaner)
     const auto window_count = std::ranges::fold_left(
         m_workspaces,
         std::size_t{0},

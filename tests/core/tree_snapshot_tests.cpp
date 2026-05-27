@@ -100,7 +100,7 @@ void apply(LayoutEngine& engine, Command command)
 
 YUCCA_TEST(snapshot_empty_engine_has_only_default_workspace)
 {
-    LayoutEngine engine{snapshot_work_area};
+    const LayoutEngine engine{snapshot_work_area};
     YUCCA_EXPECT_INVARIANTS(engine);
 
     const auto snapshot = serialize_layout_snapshot(engine);
