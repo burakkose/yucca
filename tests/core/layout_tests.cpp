@@ -120,7 +120,8 @@ YUCCA_TEST(layout_engine_resizes_horizontal_siblings_like_i3)
     YUCCA_EXPECT_EQ(placements[0].rectangle, (Rect{0, 0, 650, 800}));
     YUCCA_EXPECT_EQ(placements[1].rectangle, (Rect{650, 0, 550, 800}));
 
-    YUCCA_EXPECT_TRUE(engine.apply_command(parse_or_throw("resize shrink width 100 px")).has_value()
+    YUCCA_EXPECT_TRUE(
+        engine.apply_command(parse_or_throw("resize shrink width 100 px")).has_value()
     );
     placements = engine.compute_placements();
     YUCCA_EXPECT_EQ(placements[0].rectangle, (Rect{0, 0, 550, 800}));
@@ -437,22 +438,27 @@ YUCCA_TEST(layout_engine_rejects_invalid_mouse_drop_moves)
     YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
 
-    YUCCA_EXPECT_TRUE(!engine.move_window_relative_to(first_window, first_window, Direction::right)
+    YUCCA_EXPECT_TRUE(
+        !engine.move_window_relative_to(first_window, first_window, Direction::right)
     );
-    YUCCA_EXPECT_TRUE(!engine.move_window_relative_to(WindowId{99}, first_window, Direction::right)
+    YUCCA_EXPECT_TRUE(
+        !engine.move_window_relative_to(WindowId{99}, first_window, Direction::right)
     );
 
     YUCCA_EXPECT_TRUE(engine.focus_window(second_window));
     YUCCA_EXPECT_TRUE(engine.apply_command(parse_or_throw("floating enable")).has_value());
-    YUCCA_EXPECT_TRUE(!engine.move_window_relative_to(second_window, first_window, Direction::right)
+    YUCCA_EXPECT_TRUE(
+        !engine.move_window_relative_to(second_window, first_window, Direction::right)
     );
-    YUCCA_EXPECT_TRUE(!engine.move_window_relative_to(first_window, second_window, Direction::right)
+    YUCCA_EXPECT_TRUE(
+        !engine.move_window_relative_to(first_window, second_window, Direction::right)
     );
 
     YUCCA_EXPECT_TRUE(engine.focus_window(second_window));
     YUCCA_EXPECT_TRUE(engine.apply_command(parse_or_throw("floating disable")).has_value());
     YUCCA_EXPECT_TRUE(engine.set_window_minimized(second_window, true));
-    YUCCA_EXPECT_TRUE(!engine.move_window_relative_to(second_window, first_window, Direction::right)
+    YUCCA_EXPECT_TRUE(
+        !engine.move_window_relative_to(second_window, first_window, Direction::right)
     );
 }
 
@@ -663,23 +669,27 @@ YUCCA_TEST(layout_engine_noops_layout_commands_when_focus_cannot_tile)
     YUCCA_EXPECT_TRUE(empty.apply_command(parse_or_throw("split v")).has_value());
     YUCCA_EXPECT_TRUE(empty.apply_command(parse_or_throw("layout splith")).has_value());
     YUCCA_EXPECT_TRUE(empty
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::width,
-                              .unit = ResizeUnit::pixels,
-                              .amount = 10,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::width,
+                                  .unit = ResizeUnit::pixels,
+                                  .amount = 10,
+                              }}
+                          )
                           .has_value());
 
     LayoutEngine floating{work_area};
     YUCCA_EXPECT_TRUE(floating.insert_window(first_window, true).has_value());
     YUCCA_EXPECT_TRUE(floating
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::width,
-                              .unit = ResizeUnit::pixels,
-                              .amount = 10,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::width,
+                                  .unit = ResizeUnit::pixels,
+                                  .amount = 10,
+                              }}
+                          )
                           .has_value());
     YUCCA_EXPECT_EQ(floating.compute_placements().front().rectangle, (Rect{300, 200, 600, 400}));
 }
@@ -690,12 +700,14 @@ YUCCA_TEST(layout_engine_resize_noops_when_no_matching_or_available_extent)
     YUCCA_EXPECT_TRUE(horizontal.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(horizontal.insert_window(second_window).has_value());
     YUCCA_EXPECT_TRUE(horizontal
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::height,
-                              .unit = ResizeUnit::pixels,
-                              .amount = 10,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::height,
+                                  .unit = ResizeUnit::pixels,
+                                  .amount = 10,
+                              }}
+                          )
                           .has_value());
     auto placements = horizontal.compute_placements();
     YUCCA_EXPECT_EQ(placements[0].rectangle, (Rect{0, 0, 600, 800}));
@@ -705,24 +717,27 @@ YUCCA_TEST(layout_engine_resize_noops_when_no_matching_or_available_extent)
     tiny.set_options(LayoutOptions{.inner_gap = 10});
     YUCCA_EXPECT_TRUE(tiny.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(tiny.insert_window(second_window).has_value());
-    YUCCA_EXPECT_TRUE(tiny.apply_command(Command{ResizeCommand{
-                                             .action = ResizeAction::grow,
-                                             .dimension = ResizeDimension::width,
-                                             .unit = ResizeUnit::percentage_points,
-                                             .amount = 10,
-                                         }}
+    YUCCA_EXPECT_TRUE(tiny.apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::width,
+                                  .unit = ResizeUnit::percentage_points,
+                                  .amount = 10,
+                              }}
     ).has_value());
 
     LayoutEngine percentage{Rect{0, 0, 50, 50}};
     YUCCA_EXPECT_TRUE(percentage.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(percentage.insert_window(second_window).has_value());
     YUCCA_EXPECT_TRUE(percentage
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::width,
-                              .unit = ResizeUnit::percentage_points,
-                              .amount = 1,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::width,
+                                  .unit = ResizeUnit::percentage_points,
+                                  .amount = 1,
+                              }}
+                          )
                           .has_value());
     placements = percentage.compute_placements();
     YUCCA_EXPECT_EQ(placements[1].rectangle.width(), 26);
@@ -735,12 +750,14 @@ YUCCA_TEST(layout_engine_resize_noops_when_no_matching_or_available_extent)
     YUCCA_EXPECT_TRUE(nested.insert_window(third_window).has_value());
     YUCCA_EXPECT_TRUE(nested.focus_window(first_window));
     YUCCA_EXPECT_TRUE(nested
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::height,
-                              .unit = ResizeUnit::pixels,
-                              .amount = 10,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::height,
+                                  .unit = ResizeUnit::pixels,
+                                  .amount = 10,
+                              }}
+                          )
                           .has_value());
     placements = nested.compute_placements();
     YUCCA_EXPECT_EQ(placements[0].rectangle.height(), 410);
@@ -749,12 +766,14 @@ YUCCA_TEST(layout_engine_resize_noops_when_no_matching_or_available_extent)
     YUCCA_EXPECT_TRUE(zero_delta.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(zero_delta.insert_window(second_window).has_value());
     YUCCA_EXPECT_TRUE(zero_delta
-                          .apply_command(Command{ResizeCommand{
-                              .action = ResizeAction::grow,
-                              .dimension = ResizeDimension::width,
-                              .unit = ResizeUnit::pixels,
-                              .amount = 0,
-                          }})
+                          .apply_command(
+                              Command{ResizeCommand{
+                                  .action = ResizeAction::grow,
+                                  .dimension = ResizeDimension::width,
+                                  .unit = ResizeUnit::pixels,
+                                  .amount = 0,
+                              }}
+                          )
                           .has_value());
     placements = zero_delta.compute_placements();
     YUCCA_EXPECT_EQ(placements[0].rectangle, (Rect{0, 0, 600, 800}));
@@ -898,11 +917,13 @@ YUCCA_TEST(layout_engine_clamps_extreme_geometry_without_overflow)
     YUCCA_EXPECT_EQ(negative_extreme.bottom(), std::numeric_limits<int>::min());
 
     LayoutEngine engine{extreme};
-    engine.set_options(LayoutOptions{
-        .inner_gap = std::numeric_limits<int>::max(),
-        .outer_gap = std::numeric_limits<int>::max(),
-        .border_width = 0,
-    });
+    engine.set_options(
+        LayoutOptions{
+            .inner_gap = std::numeric_limits<int>::max(),
+            .outer_gap = std::numeric_limits<int>::max(),
+            .border_width = 0,
+        }
+    );
     YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
     YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
     YUCCA_EXPECT_TRUE(engine.insert_window(third_window).has_value());
@@ -997,10 +1018,12 @@ YUCCA_TEST(layout_engine_switches_workspaces_and_moves_windows_between_them)
     YUCCA_EXPECT_TRUE(same_workspace_effects.has_value());
     YUCCA_EXPECT_EQ(engine.active_workspace(), std::string_view{"1"});
 
-    auto empty_workspace_effects = engine.apply_command(Command{WorkspaceCommand{
-        .selector = WorkspaceSelector::named,
-        .name = {},
-    }});
+    auto empty_workspace_effects = engine.apply_command(
+        Command{WorkspaceCommand{
+            .selector = WorkspaceSelector::named,
+            .name = {},
+        }}
+    );
     YUCCA_EXPECT_TRUE(empty_workspace_effects.has_value());
     YUCCA_EXPECT_EQ(engine.active_workspace(), std::string_view{"1"});
 }
@@ -1046,13 +1069,15 @@ YUCCA_TEST(layout_engine_moves_window_to_workspace_without_changing_active)
         return;
     }
     YUCCA_EXPECT_EQ(source_iter->windows.size(), std::size_t{2});
-    YUCCA_EXPECT_TRUE(std::ranges::none_of(
-        source_iter->windows,
-        [](const ManagedWindow& window)
-        {
-            return window.id == first_window;
-        }
-    ));
+    YUCCA_EXPECT_TRUE(
+        std::ranges::none_of(
+            source_iter->windows,
+            [](const ManagedWindow& window)
+            {
+                return window.id == first_window;
+            }
+        )
+    );
     YUCCA_EXPECT_EQ(destination_iter->windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(destination_iter->windows.front().id, first_window);
     YUCCA_EXPECT_EQ(destination_iter->focused_window, std::optional{first_window});
@@ -1164,9 +1189,11 @@ YUCCA_TEST(layout_engine_handles_floating_and_fullscreen_without_tree_mutation)
     placements = engine.compute_placements();
     YUCCA_EXPECT_EQ(placements[1].rectangle.width(), 600);
 
-    auto unknown_toggle_mode = engine.apply_command(Command{FloatingCommand{
-        .mode = std::bit_cast<ToggleMode>(std::uint8_t{255}),
-    }});
+    auto unknown_toggle_mode = engine.apply_command(
+        Command{FloatingCommand{
+            .mode = std::bit_cast<ToggleMode>(std::uint8_t{255}),
+        }}
+    );
     YUCCA_EXPECT_TRUE(unknown_toggle_mode.has_value());
 }
 
@@ -1220,9 +1247,11 @@ YUCCA_TEST(layout_engine_emits_non_layout_effects_for_actor_boundaries)
     auto single_move = single.apply_command(parse_or_throw("move right"));
     YUCCA_EXPECT_TRUE(single_move.has_value());
 
-    auto empty_workspace_move = single.apply_command(Command{MoveContainerToWorkspaceCommand{
-        .workspace_name = {},
-    }});
+    auto empty_workspace_move = single.apply_command(
+        Command{MoveContainerToWorkspaceCommand{
+            .workspace_name = {},
+        }}
+    );
     YUCCA_EXPECT_TRUE(empty_workspace_move.has_value());
 
     auto move_only_window = single.apply_command(parse_or_throw("move container to workspace 2"));

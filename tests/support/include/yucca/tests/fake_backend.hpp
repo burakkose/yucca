@@ -135,11 +135,13 @@ public:
         results.reserve(bindings.size());
         for(const auto& binding : bindings)
         {
-            results.push_back(yucca::platform::HotkeyRegistrationResult{
-                .key = binding.key,
-                .registered = !m_state.fail_next_registration,
-                .message = m_state.fail_next_registration ? "conflict" : "",
-            });
+            results.push_back(
+                yucca::platform::HotkeyRegistrationResult{
+                    .key = binding.key,
+                    .registered = !m_state.fail_next_registration,
+                    .message = m_state.fail_next_registration ? "conflict" : "",
+                }
+            );
         }
         m_state.fail_next_registration = false;
         return results;
@@ -214,11 +216,13 @@ public:
         results.reserve(placements.size());
         for(const auto& placement : placements)
         {
-            results.push_back(yucca::platform::PlacementResult{
-                .window = placement.window,
-                .applied = !m_state.partial_layout_failure,
-                .message = m_state.partial_layout_failure ? "blocked" : "",
-            });
+            results.push_back(
+                yucca::platform::PlacementResult{
+                    .window = placement.window,
+                    .applied = !m_state.partial_layout_failure,
+                    .message = m_state.partial_layout_failure ? "blocked" : "",
+                }
+            );
         }
         return results;
     }

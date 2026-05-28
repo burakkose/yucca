@@ -91,6 +91,58 @@ YUCCA_TEST(classifier_defers_unstable_window_metadata)
     YUCCA_EXPECT_EQ(classify_window(untitled).disposition, WindowDisposition::pending);
 }
 
+YUCCA_TEST(classifier_admits_minimized_window_when_caller_opts_in)
+{
+    // First-reconcile policy: the daemon admits manageable windows
+    // that happen to be minimized at startup so the user does not
+    // have to hunt their existing windows down out of the taskbar.
+    auto minimized = normal_window();
+    minimized.minimized = true;
+    const ClassificationOptions startup_options{.defer_minimized_as_pending = false};
+    YUCCA_EXPECT_EQ(
+        classify_window(minimized, startup_options).disposition,
+        WindowDisposition::managed_tiled
+    );
+
+    // Other "metadata not stable" reasons MUST still defer even
+    // when the caller opts into admitting minimized windows; we are
+    // only relaxing the minimize rule, not the cloaked or empty-title
+    // rules (those signal a window that genuinely is not ready to
+    // be managed yet).
+    auto cloaked = normal_window();
+    cloaked.cloaked = true;
+    YUCCA_EXPECT_EQ(
+        classify_window(cloaked, startup_options).disposition,
+        WindowDisposition::pending
+    );
+    auto untitled = normal_window();
+    untitled.title.clear();
+    YUCCA_EXPECT_EQ(
+        classify_window(untitled, startup_options).disposition,
+        WindowDisposition::pending
+    );
+
+    // The same fact set must still be rejected when the caller has
+    // not opted in (the default policy applied by every reconcile
+    // after the first one).
+    YUCCA_EXPECT_EQ(
+        classify_window(minimized, ClassificationOptions{}).disposition,
+        WindowDisposition::pending
+    );
+
+    // The startup policy never overrides hard ignore rules: a
+    // minimized window that ALSO matches an ignored-class rule
+    // stays ignored.
+    auto ignored = normal_window();
+    ignored.minimized = true;
+    ignored.process_name = "Taskmgr.exe";
+    ignored.class_name = "TaskManagerWindow";
+    YUCCA_EXPECT_EQ(
+        classify_window(ignored, startup_options).disposition,
+        WindowDisposition::ignored
+    );
+}
+
 YUCCA_TEST(classifier_floats_transient_windows)
 {
     auto owned = normal_window();

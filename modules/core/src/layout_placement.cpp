@@ -98,17 +98,19 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                 // Virtual Desktop move silently failed and the rect was
                 // m_work_area.
                 const auto border = resolve_border(window, m_options);
-                placements.push_back(Placement{
-                    .window = window.id,
-                    .rectangle = Rect{},
-                    .visible = false,
-                    .focused = false,
-                    .minimized = false,
-                    .border_style = border.style,
-                    .border_width = border.width,
-                    .border_overridden = border.overridden,
-                    .tab_bar = std::nullopt,
-                });
+                placements.push_back(
+                    Placement{
+                        .window = window.id,
+                        .rectangle = Rect{},
+                        .visible = false,
+                        .focused = false,
+                        .minimized = false,
+                        .border_style = border.style,
+                        .border_width = border.width,
+                        .border_overridden = border.overridden,
+                        .tab_bar = std::nullopt,
+                    }
+                );
             }
         }
     };
@@ -126,18 +128,20 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
         if(fullscreen_window != workspace.windows.end())
         {
             const auto fs_border = resolve_border(*fullscreen_window, m_options);
-            placements.push_back(Placement{
-                .window = fullscreen_window->id,
-                .rectangle = m_work_area,
-                .visible = true,
-                .focused = true,
-                .minimized = false,
-                .border_style = fs_border.style,
-                .border_width = fs_border.width,
-                .border_overridden = fs_border.overridden,
-                .fullscreen = true,
-                .tab_bar = std::nullopt,
-            });
+            placements.push_back(
+                Placement{
+                    .window = fullscreen_window->id,
+                    .rectangle = m_work_area,
+                    .visible = true,
+                    .focused = true,
+                    .minimized = false,
+                    .border_style = fs_border.style,
+                    .border_width = fs_border.width,
+                    .border_overridden = fs_border.overridden,
+                    .fullscreen = true,
+                    .tab_bar = std::nullopt,
+                }
+            );
             for(const auto& window : workspace.windows)
             {
                 if(window.id == fullscreen_window->id)
@@ -145,17 +149,19 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                     continue;
                 }
                 const auto border = resolve_border(window, m_options);
-                placements.push_back(Placement{
-                    .window = window.id,
-                    .rectangle = m_work_area,
-                    .visible = false,
-                    .focused = false,
-                    .minimized = window.minimized,
-                    .border_style = border.style,
-                    .border_width = border.width,
-                    .border_overridden = border.overridden,
-                    .tab_bar = std::nullopt,
-                });
+                placements.push_back(
+                    Placement{
+                        .window = window.id,
+                        .rectangle = m_work_area,
+                        .visible = false,
+                        .focused = false,
+                        .minimized = window.minimized,
+                        .border_style = border.style,
+                        .border_width = border.width,
+                        .border_overridden = border.overridden,
+                        .tab_bar = std::nullopt,
+                    }
+                );
             }
             append_hidden_inactive_workspaces();
             return;
@@ -174,17 +180,19 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
         if(window.minimized)
         {
             const auto border = resolve_border(window, m_options);
-            placements.push_back(Placement{
-                .window = window.id,
-                .rectangle = m_work_area,
-                .visible = false,
-                .focused = false,
-                .minimized = true,
-                .border_style = border.style,
-                .border_width = border.width,
-                .border_overridden = border.overridden,
-                .tab_bar = std::nullopt,
-            });
+            placements.push_back(
+                Placement{
+                    .window = window.id,
+                    .rectangle = m_work_area,
+                    .visible = false,
+                    .focused = false,
+                    .minimized = true,
+                    .border_style = border.style,
+                    .border_width = border.width,
+                    .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
+                }
+            );
         }
     }
 
@@ -542,17 +550,19 @@ void LayoutEngine::append_tiled_placements(
         if(window != workspace.windows.end() && !window->floating && !window->minimized)
         {
             const auto border = resolve_border(*window, m_options);
-            placements.push_back(Placement{
-                .window = window->id,
-                .rectangle = rectangle,
-                .visible = true,
-                .focused = workspace.focused_window == window->id,
-                .minimized = false,
-                .border_style = border.style,
-                .border_width = border.width,
-                .border_overridden = border.overridden,
-                .tab_bar = std::nullopt,
-            });
+            placements.push_back(
+                Placement{
+                    .window = window->id,
+                    .rectangle = rectangle,
+                    .visible = true,
+                    .focused = workspace.focused_window == window->id,
+                    .minimized = false,
+                    .border_style = border.style,
+                    .border_width = border.width,
+                    .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
+                }
+            );
         }
         return;
     }
@@ -749,17 +759,19 @@ void LayoutEngine::append_hidden_tiled_placements(
             // the rectangle, a zero rect leaves the window invisible
             // rather than ballooning to full screen.
             const auto border = resolve_border(*window, m_options);
-            placements.push_back(Placement{
-                .window = window->id,
-                .rectangle = Rect{},
-                .visible = false,
-                .focused = false,
-                .minimized = false,
-                .border_style = border.style,
-                .border_width = border.width,
-                .border_overridden = border.overridden,
-                .tab_bar = std::nullopt,
-            });
+            placements.push_back(
+                Placement{
+                    .window = window->id,
+                    .rectangle = Rect{},
+                    .visible = false,
+                    .focused = false,
+                    .minimized = false,
+                    .border_style = border.style,
+                    .border_width = border.width,
+                    .border_overridden = border.overridden,
+                    .tab_bar = std::nullopt,
+                }
+            );
         }
         return;
     }
@@ -781,17 +793,19 @@ void LayoutEngine::append_floating_placements(
             continue;
         }
         const auto border = resolve_border(window, m_options);
-        placements.push_back(Placement{
-            .window = window.id,
-            .rectangle = window.floating_rectangle,
-            .visible = true,
-            .focused = workspace.focused_window == window.id,
-            .minimized = false,
-            .border_style = border.style,
-            .border_width = border.width,
-            .border_overridden = border.overridden,
-            .tab_bar = std::nullopt,
-        });
+        placements.push_back(
+            Placement{
+                .window = window.id,
+                .rectangle = window.floating_rectangle,
+                .visible = true,
+                .focused = workspace.focused_window == window.id,
+                .minimized = false,
+                .border_style = border.style,
+                .border_width = border.width,
+                .border_overridden = border.overridden,
+                .tab_bar = std::nullopt,
+            }
+        );
     }
 }
 

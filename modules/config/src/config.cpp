@@ -966,6 +966,12 @@ struct LineSlice final
     std::string_view rest;
 };
 
+// take_line uses `string_view::substr` at positions proven valid by the
+// preceding `find('\n')`: `newline` is either `npos` (early-returned) or
+// strictly less than `text.size()`, so neither `substr(0, newline)` nor
+// `substr(newline + 1)` can throw `std::out_of_range`. clang-tidy's
+// bugprone-exception-escape can't see that proof.
+// NOLINTNEXTLINE(bugprone-exception-escape)
 [[nodiscard]] LineSlice take_line(std::string_view text) noexcept
 {
     const auto newline = text.find('\n');
@@ -1008,10 +1014,12 @@ struct Directive final
             "set requires a variable name and value"
         )};
     }
-    state.config.variables.push_back(ConfigVariable{
-        .name = std::string{split->first},
-        .value = std::string{split->second},
-    });
+    state.config.variables.push_back(
+        ConfigVariable{
+            .name = std::string{split->first},
+            .value = std::string{split->second},
+        }
+    );
     return {};
 }
 
@@ -1040,11 +1048,13 @@ struct Directive final
             .error = command.error(),
         }};
     }
-    state.config.bindings.push_back(KeyBinding{
-        .mode = state.active_mode,
-        .key = expand_variables(split->first, state.config.variables),
-        .command = *std::move(command),
-    });
+    state.config.bindings.push_back(
+        KeyBinding{
+            .mode = state.active_mode,
+            .key = expand_variables(split->first, state.config.variables),
+            .command = *std::move(command),
+        }
+    );
     return {};
 }
 

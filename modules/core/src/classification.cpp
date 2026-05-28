@@ -221,6 +221,11 @@ constexpr std::array floating_classes{
 
 ManageDecision classify_window(const WindowFacts& facts)
 {
+    return classify_window(facts, ClassificationOptions{});
+}
+
+ManageDecision classify_window(const WindowFacts& facts, const ClassificationOptions& options)
+{
     if(is_shell_class(facts.class_name))
     {
         return decision(WindowDisposition::ignored, "shell window");
@@ -271,7 +276,8 @@ ManageDecision classify_window(const WindowFacts& facts)
     {
         return decision(WindowDisposition::ignored, "not an application window");
     }
-    if(facts.cloaked || facts.minimized || facts.title.empty())
+    if(facts.cloaked || facts.title.empty()
+       || (options.defer_minimized_as_pending && facts.minimized))
     {
         return decision(WindowDisposition::pending, "metadata not stable");
     }

@@ -54,8 +54,50 @@ struct ManageDecision final
     std::string reason;
 };
 
+/// Tweaks to the default classifier policy.
+///
+/// The classifier is a pure function of `WindowFacts`, but a small
+/// number of contextual decisions need to differ between the daemon's
+/// **first** reconcile (when we want to absorb every pre-existing
+/// manageable window into the layout, even ones the user had
+/// previously minimized to the taskbar) and every subsequent
+/// reconcile (when an iconic window is almost always one that has
+/// not finished publishing its metadata yet, and deferring it to
+/// `pending` lets the next pass classify it cleanly once it
+/// un-minimizes on its own). Threading this as an explicit options
+/// argument keeps the classifier itself a pure function -- the
+/// runtime decides when to flip a knob, the classifier never
+/// observes wall-clock state.
+struct ClassificationOptions final
+{
+    /// When `true` (the default, used by ordinary reconciles), a
+    /// `facts.minimized == true` window is short-circuited to
+    /// `WindowDisposition::pending` so the classifier waits for the
+    /// window to surface on its own. When `false` (used by the
+    /// runtime's first-reconcile pass), the minimize flag is
+    /// ignored by this single rule -- all other classifier checks
+    /// (shell class, no-activate, child, ignored process, etc.)
+    /// still apply, so a system-tray helper minimized at startup
+    /// stays ignored for its other disqualifying traits, not for
+    /// being iconic. The downstream effect is that an otherwise
+    /// manageable iconic window is admitted to the engine; the
+    /// engine's own minimize bookkeeping starts at "not minimized",
+    /// the next layout pass computes a tile rect for it, and the
+    /// backend's visible-placement path un-minimizes the HWND when
+    /// it applies the placement.
+    bool defer_minimized_as_pending{true};
+};
+
 /// Classifies a window using testable policy rather than raw Win32 calls.
 [[nodiscard]] ManageDecision classify_window(const WindowFacts& facts);
+
+/// Variant that accepts caller-supplied `ClassificationOptions`. The
+/// no-argument overload is equivalent to passing a default-constructed
+/// `ClassificationOptions{}`.
+[[nodiscard]] ManageDecision classify_window(
+    const WindowFacts& facts,
+    const ClassificationOptions& options
+);
 
 /// Returns `true` when the window's `(process_name, title_prefix)` pair
 /// matches one of the built-in "always-floating overlay" signatures

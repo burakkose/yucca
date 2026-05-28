@@ -134,12 +134,14 @@ YUCCA_TEST(layout_internal_normalizes_degenerate_trees)
         .window = std::nullopt,
         .children = {},
     };
-    root.children.push_back(LayoutEngine::LayoutNode{
-        .id = NodeId{},
-        .layout = ContainerLayout::splitv,
-        .window = std::nullopt,
-        .children = {},
-    });
+    root.children.push_back(
+        LayoutEngine::LayoutNode{
+            .id = NodeId{},
+            .layout = ContainerLayout::splitv,
+            .window = std::nullopt,
+            .children = {},
+        }
+    );
     auto wrapper = LayoutEngine::LayoutNode{
         .id = NodeId{},
         .layout = ContainerLayout::splitv,

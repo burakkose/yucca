@@ -239,7 +239,8 @@ YUCCA_TEST(snapshot_fullscreen_marks_focused_window_and_hides_siblings)
     LayoutEngine engine{snapshot_work_area};
     insert_managed(engine, window_a);
     insert_managed(engine, window_b);
-    YUCCA_EXPECT_TRUE(engine.set_window_fullscreen(window_b, yucca::core::FullscreenMode::workspace)
+    YUCCA_EXPECT_TRUE(
+        engine.set_window_fullscreen(window_b, yucca::core::FullscreenMode::workspace)
     );
     YUCCA_EXPECT_INVARIANTS(engine);
 
