@@ -3,17 +3,21 @@
 #ifdef _WIN32
 
     #include "yucca/core/command.hpp"
+    #include "yucca/platform/focus_trace.hpp"
 
     #include <algorithm>
     #include <array>
     #include <atomic>
     #include <cassert>
+    #include <cctype>
     #include <chrono>
     #include <cstdint>
     #include <cwctype>
     #include <expected>
     #include <mutex>
     #include <optional>
+    #include <print>
+    #include <ranges>
     #include <span>
     #include <stdexcept>
     #include <string>
@@ -32,6 +36,7 @@
     #include "geometry.hpp"
     #include "hotkey.hpp"
     #include "kernel_handle.hpp"
+    #include "keyboard_hook.hpp"
     #include "message_window.hpp"
     #include "native_window.hpp"
     #include "shell_hook_registration.hpp"
@@ -65,13 +70,27 @@ namespace
 
 constexpr auto message_window_class = L"yucca.message.window";
 constexpr auto instance_mutex_name = L"Local\\yucca.instance";
-constexpr UINT hotkey_no_repeat = MOD_NOREPEAT;
 /// SetTimer id used by `Impl` to wake the message pump every
 /// `flash_pump_interval_ms` while at least one window is being supervised
 /// for taskbar-attention suppression. The id is process-local (scoped to
 /// the message-only window), so a fixed constant is safe.
 constexpr UINT_PTR flash_pump_timer_id = 0x70616e65; // "pane"
 constexpr UINT flash_pump_interval_ms = 50;
+/// SetTimer id used by `Impl` to drive `pump_fullscreen_defense` while at
+/// least one window is in `external_fullscreen_acceptance_blocked`. The id
+/// is process-local (scoped to the message-only window) so a fixed
+/// constant is safe.
+constexpr UINT_PTR fullscreen_defense_timer_id = 0x70616e6F; // "pano"
+/// Polling cadence for the fullscreen defense timer, in milliseconds.
+/// Picked at half of a 60 Hz compositor frame so a drift observation
+/// turns into a committed snap within the same DWM composition window
+/// the foreign process (Chromium) used to paint its expansion. WM_TIMER
+/// effective resolution is bounded by the system timer interrupt (~15
+/// ms by default), so the user-visible cadence will land between 8 and
+/// 16 ms; we still pass 8 so the timer fires as quickly as Windows can
+/// deliver it. Most ticks are cheap (a `GetWindowRect` + compare); only
+/// an observed drift triggers `snap_window_to_tile`.
+constexpr UINT fullscreen_defense_interval_ms = 8;
 /// Total time a moved window stays under FLASHW_STOP supervision after a
 /// cross-desktop move. Windows' "wants attention" treatment is queued
 /// asynchronously by the shell and frequently lands 100-400 ms after the
@@ -105,7 +124,207 @@ constexpr int flash_supervision_ms = 750;
     return mutex;
 }
 
+[[nodiscard]] std::string_view event_type_name(const core::Event& event) noexcept
+{
+    return std::visit(
+        []<typename T>(const T&) -> std::string_view
+        {
+            using Bare = std::remove_cvref_t<T>;
+            if constexpr(std::is_same_v<Bare, core::WindowDiscoveredEvent>)
+            {
+                return "WindowDiscovered";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowDestroyedEvent>)
+            {
+                return "WindowDestroyed";
+            }
+            else if constexpr(std::is_same_v<Bare, core::HotkeyPressedEvent>)
+            {
+                return "HotkeyPressed";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowFocusedEvent>)
+            {
+                return "WindowFocused";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowDragCompletedEvent>)
+            {
+                return "WindowDragCompleted";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowResizeCompletedEvent>)
+            {
+                return "WindowResizeCompleted";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowMinimizedChangedEvent>)
+            {
+                return "WindowMinimizedChanged";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WindowMaximizedChangedEvent>)
+            {
+                return "WindowMaximizedChanged";
+            }
+            else if constexpr(std::is_same_v<Bare, core::WorkspaceActivatedEvent>)
+            {
+                return "WorkspaceActivated";
+            }
+            else if constexpr(std::is_same_v<Bare, core::CommandReceivedEvent>)
+            {
+                return "CommandReceived";
+            }
+            else if constexpr(std::is_same_v<Bare, core::ReconcileRequestedEvent>)
+            {
+                return "ReconcileRequested";
+            }
+            else if constexpr(std::is_same_v<Bare, core::LayoutReapplyRequestedEvent>)
+            {
+                return "LayoutReapplyRequested";
+            }
+            else if constexpr(std::is_same_v<Bare, core::ExitRequestedEvent>)
+            {
+                return "ExitRequested";
+            }
+            else
+            {
+                return "Unknown";
+            }
+        },
+        event
+    );
+}
+
 using SteadyClock = std::chrono::steady_clock;
+
+/// Pings the thread that owns `window` with `SendMessageTimeoutW`
+/// (zero-byte `WM_NULL`, 50 ms budget, `SMTO_ABORTIFHUNG`) to
+/// distinguish a responsive UI thread from a wedged one. The
+/// snap-back / drift-monitor paths use this gate to decide whether
+/// to issue a *synchronous* `SetWindowPos` (which blocks until the
+/// target thread has processed `WM_WINDOWPOSCHANGING` /
+/// `WM_WINDOWPOSCHANGED`, beating any reassertion that the target
+/// has queued behind ours) or a fire-and-forget
+/// `SWP_ASYNCWINDOWPOS` fallback (which never blocks but queues
+/// behind whatever the target already has pending). The
+/// synchronous path is what lets Yucca win the race against
+/// Chromium's renderer-driven reassertion loop without ever
+/// stalling the WinEvent worker thread on a hung browser.
+[[nodiscard]] bool window_thread_is_responsive(HWND window) noexcept
+{
+    if(window == nullptr)
+    {
+        return false;
+    }
+    DWORD_PTR result = 0;
+    constexpr UINT timeout_ms = 50;
+    return SendMessageTimeoutW(
+               window,
+               WM_NULL,
+               0,
+               0,
+               SMTO_ABORTIFHUNG | SMTO_BLOCK,
+               timeout_ms,
+               &result
+           )
+        != 0;
+}
+
+/// Returns `true` when `window` is a Chromium-derived browser top-
+/// level window (Chrome, Edge, Brave, Vivaldi). We use the
+/// `Chrome_WidgetWin_*` class as the broad signal, then narrow on
+/// `GetAncestor(GA_ROOT)` (exclude transient child/popup surfaces
+/// such as devtools and tooltip windows that share the class) and
+/// on the executable basename (exclude Electron / CEF apps that
+/// happen to reuse the class but have different fullscreen
+/// behavior). Chromium-only because the renderer-prime workaround
+/// below targets a specific gate inside Chromium's
+/// `HWNDMessageHandler`; applying it elsewhere would synthesize a
+/// fake `WM_WINDOWPOSCHANGING` to windows that don't need it.
+[[nodiscard]] bool is_chromium_browser_top_level(HWND window) noexcept
+{
+    if(window == nullptr || GetAncestor(window, GA_ROOT) != window)
+    {
+        return false;
+    }
+    const auto class_text = class_name(window);
+    constexpr std::string_view chromium_class_prefix{"Chrome_WidgetWin"};
+    if(!std::string_view{class_text}.starts_with(chromium_class_prefix))
+    {
+        return false;
+    }
+    auto process = process_name(window);
+    std::ranges::transform(
+        process,
+        process.begin(),
+        [](unsigned char c)
+        {
+            return static_cast<char>(std::tolower(c));
+        }
+    );
+    constexpr std::array<std::string_view, 4> browsers{
+        "msedge.exe",
+        "chrome.exe",
+        "brave.exe",
+        "vivaldi.exe",
+    };
+    return std::ranges::any_of(
+        browsers,
+        [&](std::string_view name)
+        {
+            return process == name;
+        }
+    );
+}
+
+/// Pre-injects `WM_WINDOWPOSCHANGING` into a Chromium browser top-
+/// level window immediately before our `SetWindowPos` snap so
+/// Chromium's renderer learns about the upcoming size change and
+/// propagates it to the video element / viewport.
+///
+/// The reason this is needed: Chromium's `HWNDMessageHandler` gates
+/// its `ClientAreaSizeChanged()` propagation on
+/// `background_fullscreen_hack_ && !sent_window_size_changing_`.
+/// Our snap uses `SWP_NOSENDCHANGING` to win the geometry race
+/// against Chromium's WM_WINDOWPOSCHANGING-time rewrite, but
+/// suppressing that message also skips the path that sets
+/// `sent_window_size_changing_ = true`. When the HTML5 video player
+/// is in JS fullscreen mode and the browser window is unfocused,
+/// Chromium's `background_fullscreen_hack_` is active, so the gate
+/// triggers, the renderer never recomputes the viewport, and the
+/// video element keeps painting at the cached monitor-bounds size
+/// while the HWND is at tile bounds -- visible as a distorted /
+/// off-size video.
+///
+/// We pre-send WM_WINDOWPOSCHANGING with our tile bounds via
+/// `SendMessageTimeoutW` so Chromium has a chance to set its
+/// internal flag (and rewrite our local `WINDOWPOS`, which we
+/// discard); the subsequent `SetWindowPos` then commits the snap
+/// with `SWP_NOSENDCHANGING`, and the WM_WINDOWPOSCHANGED that
+/// Windows still delivers passes through the gate because
+/// `sent_window_size_changing_` is now true.
+///
+/// Uses `SendMessageTimeoutW` (not `PostMessageW`) to guarantee the
+/// flag is set before our SetWindowPos returns; falls through
+/// silently on a hung browser via `SMTO_ABORTIFHUNG`.
+void prime_chromium_size_propagation(HWND window, const RECT& target) noexcept
+{
+    WINDOWPOS wp{};
+    wp.hwnd = window;
+    wp.hwndInsertAfter = nullptr;
+    wp.x = target.left;
+    wp.y = target.top;
+    wp.cx = target.right - target.left;
+    wp.cy = target.bottom - target.top;
+    wp.flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    DWORD_PTR result = 0;
+    constexpr UINT timeout_ms = 50;
+    static_cast<void>(SendMessageTimeoutW(
+        window,
+        WM_WINDOWPOSCHANGING,
+        0,
+        reinterpret_cast<LPARAM>(&wp),
+        SMTO_ABORTIFHUNG | SMTO_NORMAL,
+        timeout_ms,
+        &result
+    ));
+}
 
 // The named-pipe command server (the `CommandPipeServer` class plus
 // the `m_create*` / `m_connect*` / `m_read*` / `m_write*` pipe helpers
@@ -141,11 +360,11 @@ struct Win32Backend::Impl final
     WinEventSubscription move_size_events;
     WinEventSubscription minimize_events;
     WinEventSubscription desktop_switch_events;
-    HotkeyRegistry hotkeys;
+    KeyboardHookTable hotkey_table;
+    std::optional<LowLevelKeyboardHook> keyboard_hook;
     WindowCatalog windows;
     VirtualDesktopCoordinator virtual_desktops;
     UINT shell_message{};
-    int next_hotkey_id{1};
     EventQueue event_queue;
     CommandPipeServer command_pipe;
     std::mutex placement_mutex;
@@ -167,7 +386,7 @@ struct Win32Backend::Impl final
     std::unordered_map<HWND, core::Rect> active_move_size_windows;
     std::optional<std::string> last_observed_native_workspace;
     std::optional<std::string> pending_native_workspace_confirmation;
-    SteadyClock::time_point pending_native_workspace_confirmation_until{};
+    SteadyClock::time_point pending_native_workspace_confirmation_until;
     /// Per-managed-window last observed IsZoomed result. Used by
     /// `native_maximize_event` to dedupe the spam of LOCATIONCHANGE events
     /// the system sends while a window is maximized; only the
@@ -189,6 +408,21 @@ struct Win32Backend::Impl final
         int width{};
     };
     FocusBorderState focus_border_state;
+    /// Most recent managed `WindowId` observed by the
+    /// `EVENT_SYSTEM_FOREGROUND` hook callback. Tracked so the hook
+    /// can compute "previous foreground" on each transition and feed
+    /// it to `maybe_resync_chromium_compositor` -- a Chromium browser
+    /// top-level losing focus while JS-fullscreen is active needs an
+    /// explicit compositor resync because Chromium's
+    /// `background_fullscreen_hack_` arms on `WM_KILLFOCUS` and the
+    /// renderer otherwise commits to a monitor-sized surface that
+    /// the tile-bound HWND clips. Touched only on the WinEvent worker
+    /// thread (all WinEvent hooks share that thread), so plain
+    /// `std::optional` without a mutex is sufficient. The empty
+    /// state means "no managed foreground observed yet" -- e.g.,
+    /// daemon just started or last foreground was an unmanaged
+    /// HWND (taskbar, desktop, splash).
+    std::optional<core::WindowId> last_observed_foreground_id;
     /// Per-managed-window count of consecutive `LOCATIONCHANGE` events
     /// in which the synchronous snap-back fast path attempted to
     /// reduce the window back to its tile and the window was STILL
@@ -207,28 +441,64 @@ struct Win32Backend::Impl final
     /// fullscreen (chrome maximize button, `IsZoomed` flips true),
     /// or on `EVENT_OBJECT_DESTROY`.
     std::unordered_map<std::uint64_t, int> consecutive_external_fullscreen_observations;
-    /// Wall-clock cooldown set every time `apply_layout` observes a
-    /// window transitioning from a fullscreen-sized applied placement
-    /// to a smaller tile -- i.e., the user explicitly pressed
-    /// `$mod+f` (or toggled the engine out of workspace-fullscreen
-    /// some other way) for this window. While the cooldown is active
-    /// the snap-back path keeps fighting any foreign attempts to re-
-    /// enter fullscreen INSTEAD of accepting them. Without this,
-    /// browsers whose JS Fullscreen API state is still "requested"
-    /// re-assert the OS-level fullscreen the moment focus returns,
-    /// the snap-back loses N times in a row, the acceptance threshold
-    /// trips, and the engine drops back into workspace-fullscreen --
-    /// undoing the user's explicit exit. The cooldown gives the
-    /// browser a fixed wall-clock window to recognise the resize and
-    /// exit its JS Fullscreen state cleanly.
+    /// Sticky "do not re-accept external fullscreen for this window"
+    /// flag, set every time `apply_layout` observes a window
+    /// transitioning from a fullscreen-sized applied placement to a
+    /// smaller tile -- i.e., the user explicitly pressed `$mod+f` (or
+    /// toggled the engine out of workspace-fullscreen some other way)
+    /// for this window. While the window is in the set the snap-back
+    /// path keeps fighting any foreign attempts to re-enter fullscreen
+    /// INSTEAD of accepting them.
     ///
-    /// The duration is intentionally generous: a real
-    /// document.exitFullscreen() round-trip in modern browsers takes
-    /// well under a second, but users sometimes click between
-    /// applications mid-transition, and we want Yucca to honour the
-    /// stated intent ("stay tiled") through any such interleaving.
-    std::unordered_map<std::uint64_t, SteadyClock::time_point>
-        external_fullscreen_acceptance_blocked_until;
+    /// Lifetime is window-scoped (NOT wall-clock):
+    ///
+    ///   - INSERTED when the engine resizes the window from monitor-
+    ///     covering bounds back to a smaller tile (the "$mod+f exit"
+    ///     transition).
+    ///   - REMOVED when the engine itself re-fullscreens the window
+    ///     (`$mod+f` toggles back on, drag-to-fullscreen, etc.) -- the
+    ///     user explicitly opted IN again, so future external attempts
+    ///     are legitimate.
+    ///   - REMOVED on `EVENT_OBJECT_DESTROY` so a future window that
+    ///     happens to reuse the same id starts unblocked.
+    ///
+    /// A wall-clock cooldown was insufficient: browsers whose JS
+    /// Fullscreen API state is still "requested" re-assert the OS-
+    /// level fullscreen the moment focus returns, no matter how long
+    /// after the `$mod+f` exit. Users hit this with the classic
+    /// "watch a video → exit fullscreen → switch apps for a few
+    /// minutes → come back → Edge silently re-fullscreens in the
+    /// background tile" sequence, because the wall-clock cooldown had
+    /// already expired by the time focus returned. Sticking the block
+    /// to the window's lifetime honors the user's stated intent
+    /// indefinitely.
+    std::unordered_set<std::uint64_t> external_fullscreen_acceptance_blocked;
+    /// Set of managed Chromium browser top-level windows that have
+    /// been observed covering their monitor at least once. Membership
+    /// is sticky for the window's lifetime -- once a Chromium top-
+    /// level has demonstrated the HTML5-fullscreen / `background_
+    /// fullscreen_hack_` expand pattern, it tends to keep doing it
+    /// on every focus change for as long as the page holds the JS
+    /// Fullscreen API request. The compositor-resync paths
+    /// (`maybe_resync_chromium_compositor`, the focus and apply
+    /// callsites) consult this set so we only pay the
+    /// `SendMessageTimeoutW` round-trip for windows actually
+    /// susceptible to the renderer-surface-stuck-at-monitor
+    /// artifact. Cleared on `EVENT_OBJECT_DESTROY`. Touched under
+    /// `placement_mutex`.
+    std::unordered_set<std::uint64_t> chromium_external_fullscreen_observed;
+    /// Per-window timestamp of the most recent
+    /// `force_chromium_compositor_resync` call. Used by
+    /// `maybe_resync_chromium_compositor` to suppress duplicate
+    /// resyncs when both `Win32Backend::focus_window` and the
+    /// `EVENT_SYSTEM_FOREGROUND` hook observe the same focus
+    /// transition. A short dedupe window (~100 ms) is enough to
+    /// merge the hook event that lands a few ms after our own
+    /// `SetForegroundWindow` returns, without missing an
+    /// independent focus change made by the user a heartbeat later.
+    /// Entries are erased on `EVENT_OBJECT_DESTROY`. Touched under
+    /// `placement_mutex`.
+    std::unordered_map<std::uint64_t, SteadyClock::time_point> chromium_compositor_resync_dedupe;
     /// Windows we recently moved across virtual desktops, mapped to the
     /// time at which their FLASHW_STOP supervision expires. While the
     /// map is non-empty a `WM_TIMER` fires every `flash_pump_interval_ms`
@@ -239,6 +509,16 @@ struct Win32Backend::Impl final
     /// mutex is needed.
     std::unordered_map<HWND, SteadyClock::time_point> pending_flash_stops;
     bool flash_pump_timer_active{false};
+    /// True while a `WM_TIMER` with `fullscreen_defense_timer_id` is
+    /// registered against `message_window`. Mirrors the cross-thread
+    /// access pattern of `flash_pump_timer_active`: `SetTimer` /
+    /// `KillTimer` may be issued from either the actor thread (via
+    /// `remember_placement` → `arm_fullscreen_defense_timer`) or the
+    /// message-pump thread (`pump_fullscreen_defense`'s self-stop),
+    /// but the bool itself is non-atomic and benignly racy -- worst
+    /// case is a redundant `SetTimer` (idempotent) or a one-tick
+    /// delayed `KillTimer` (recovered on the next tick).
+    bool fullscreen_defense_timer_active{false};
     /// Original `WS_CAPTION | WS_THICKFRAME` bits saved at the moment
     /// we first stripped chrome from a window. Restored on graceful
     /// shutdown via `restore_all_chrome` so apps regain their native
@@ -365,12 +645,18 @@ struct Win32Backend::Impl final
     /// bypassed -- explicit user intent always wins. When false (the
     /// engine-wide default applies), the heuristic protects apps that
     /// paint their own chrome from a broken-looking strip.
+    ///
+    /// Not marked `noexcept`: the bookkeeping maps allocate, and we do
+    /// not attempt to recover from `std::bad_alloc` anywhere in the
+    /// backend. A throw escaping here would `std::terminate` the
+    /// daemon, which is the same outcome as crashing on the allocation
+    /// site itself.
     bool enforce_chrome(
         HWND window,
         core::WindowId id,
         core::BorderStyle style,
         bool placement_overridden
-    ) noexcept
+    )
     {
         if(window == nullptr || IsWindow(window) == FALSE)
         {
@@ -408,19 +694,19 @@ struct Win32Backend::Impl final
             if(!currently_stripped && has_custom_chrome(window))
             {
                 windows_with_custom_chrome.insert(id.value());
-                std::fprintf(
+                std::println(
                     stderr,
-                    "skipping chrome strip for window W%llu: app paints "
+                    "skipping chrome strip for window W{}: app paints "
                     "custom non-client area (Chrome/Electron/Office/WinUI "
                     "pattern); use `for_window [class=\"...\"] border "
-                    "pixel <N>` to force-strip\n",
+                    "pixel <N>` to force-strip",
                     static_cast<unsigned long long>(id.value())
                 );
                 return false;
             }
         }
 
-        LONG_PTR desired_style = current_style;
+        LONG_PTR desired_style{};
         if(style == core::BorderStyle::normal)
         {
             if(!currently_stripped)
@@ -465,7 +751,11 @@ struct Win32Backend::Impl final
         // SWP_FRAMECHANGED is the documented way to force DWM to
         // recompute the non-client area after a style change. NoMove/
         // NoSize/NoZOrder/NoActivate keep this call from disturbing
-        // anything other than the frame.
+        // anything other than the frame. `SWP_ASYNCWINDOWPOS` is
+        // critical: enforce_chrome runs from the pump thread inside
+        // `apply_layout`, and without async the chrome update would
+        // synchronously SendMessage WM_NCCALCSIZE / WM_STYLECHANGED
+        // to the target's thread -- a hung target wedges the daemon.
         static_cast<void>(SetWindowPos(
             window,
             nullptr,
@@ -474,7 +764,7 @@ struct Win32Backend::Impl final
             0,
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-                | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING
+                | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS
         ));
         return true;
     }
@@ -482,7 +772,12 @@ struct Win32Backend::Impl final
     /// Restores every window we previously stripped to its original
     /// chrome bits. Called from the backend destructor so a graceful
     /// shutdown leaves the desktop in the state the user expects.
-    void restore_all_chrome() noexcept
+    ///
+    /// Not marked `noexcept`: iterating the bookkeeping map and reading
+    /// per-window Win32 state can throw `std::bad_alloc` from the map
+    /// operations; the destructor caller handles `std::terminate` as
+    /// the acceptable shutdown outcome under that condition.
+    void restore_all_chrome()
     {
         for(const auto& [id, original] : original_chrome_bits)
         {
@@ -491,6 +786,7 @@ struct Win32Backend::Impl final
             {
                 continue;
             }
+            // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
             const HWND handle = native->native_handle();
             if(handle == nullptr || IsWindow(handle) == FALSE)
             {
@@ -526,52 +822,72 @@ struct Win32Backend::Impl final
 
     void remember_placement(const core::Placement& placement, bool applied)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         if(!applied)
         {
             return;
         }
-        // Detect the "user just exited workspace-fullscreen for this
-        // window" transition: previous applied placement covered the
-        // monitor, new placement doesn't. Setting a wall-clock
-        // cooldown here lets `try_snap_back_after_location_change`
-        // refuse to re-accept any subsequent external-fullscreen
-        // attempts on this window for a short window, so a browser
-        // whose JS Fullscreen API state is still "requested" cannot
-        // resurrect the fullscreen the moment focus returns. The
-        // detection is geometric to stay robust against engine state
-        // we'd otherwise need to plumb through.
+        // Detect the "user just exited engine-fullscreen for this
+        // window" transition by comparing the engine-authoritative
+        // `Placement.fullscreen` field across consecutive applied
+        // placements. Setting a sticky acceptance block here lets
+        // `try_snap_back_after_location_change` refuse to re-accept
+        // any subsequent external-fullscreen attempts on this window
+        // until either the engine itself re-fullscreens (block
+        // erased) or the window is destroyed (block erased).
+        //
+        // Geometry alone CANNOT disambiguate this transition: on a
+        // single-tile workspace the ordinary tile rect equals the
+        // workspace-fullscreen rect (both cover the monitor), so a
+        // geometric "shrunk from fullscreen" test never fires for the
+        // most common reproduction scenario (Edge alone on its
+        // workspace, video into HTML5 fullscreen, $mod+f to exit).
+        // The engine, in contrast, knows exactly which mode it is in
+        // and sets `Placement.fullscreen` accordingly.
         if(const auto previous = applied_placements.find(placement.window.value());
            previous != applied_placements.end())
         {
-            const RECT previous_rect{
-                .left = previous->second.rectangle.x(),
-                .top = previous->second.rectangle.y(),
-                .right = previous->second.rectangle.right(),
-                .bottom = previous->second.rectangle.bottom(),
-            };
-            if(const HMONITOR monitor = MonitorFromRect(&previous_rect, MONITOR_DEFAULTTONEAREST);
-               monitor != nullptr)
+            const bool was_fullscreen = previous->second.fullscreen;
+            const bool is_fullscreen = placement.fullscreen;
+            if(was_fullscreen && !is_fullscreen)
             {
-                MONITORINFO info{};
-                info.cbSize = sizeof(info);
-                if(GetMonitorInfoW(monitor, &info) != FALSE)
-                {
-                    constexpr int slack = 4;
-                    const auto covers_monitor = [&](const core::Rect& rectangle) noexcept
-                    {
-                        return rectangle.x() <= info.rcMonitor.left + slack
-                            && rectangle.y() <= info.rcMonitor.top + slack
-                            && rectangle.right() >= info.rcMonitor.right - slack
-                            && rectangle.bottom() >= info.rcMonitor.bottom - slack;
-                    };
-                    if(covers_monitor(previous->second.rectangle)
-                       && !covers_monitor(placement.rectangle))
-                    {
-                        external_fullscreen_acceptance_blocked_until[placement.window.value()] =
-                            SteadyClock::now() + std::chrono::seconds{30};
-                    }
-                }
+                // User just exited engine-fullscreen for this window.
+                // Lock acceptance off so a background JS Fullscreen
+                // "request" cannot resurrect workspace-fullscreen the
+                // next time focus returns. The sticky block survives
+                // until the engine itself re-fullscreens the window
+                // (user opts in via `$mod+f`) or the window is
+                // destroyed. The browser may keep rendering its
+                // in-flight JS Fullscreen API content inside the tile
+                // rect; the per-LOCATIONCHANGE snap-back below
+                // restores the OUTER HWND geometry once when the
+                // browser asserts monitor cover, and the
+                // `pump_fullscreen_defense` timer (armed here) polls
+                // for any expansions that arrive between LOCATIONCHANGE
+                // events. Each defense tick is cheap (one
+                // `GetWindowRect` + compare); only an observed drift
+                // calls `snap_window_to_tile`, which already includes
+                // the Chromium renderer-prime so the renderer keeps
+                // pace with the HWND geometry.
+                external_fullscreen_acceptance_blocked.insert(placement.window.value());
+                yucca::platform::focus_trace(
+                    "fs.block.insert",
+                    "id=" + std::to_string(placement.window.value())
+                );
+                arm_fullscreen_defense_timer();
+            }
+            else if(!was_fullscreen && is_fullscreen)
+            {
+                // Engine itself is putting the window back into
+                // fullscreen (the user pressed `$mod+f` again, or
+                // some other engine-driven path). Clear the sticky
+                // block so future external attempts on this window
+                // are evaluated on their merits.
+                external_fullscreen_acceptance_blocked.erase(placement.window.value());
+                yucca::platform::focus_trace(
+                    "fs.block.erase_engine_refullscreen",
+                    "id=" + std::to_string(placement.window.value())
+                );
             }
         }
         applied_placements.insert_or_assign(placement.window.value(), placement);
@@ -592,7 +908,7 @@ struct Win32Backend::Impl final
 
     void remember_virtual_desktop_placement(const core::Placement& placement)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         applied_placements.insert_or_assign(placement.window.value(), placement);
         visible_placements.erase(placement.window.value());
         hidden_by_layout.erase(placement.window.value());
@@ -600,9 +916,43 @@ struct Win32Backend::Impl final
 
     [[nodiscard]] bool already_applied(const core::Placement& placement)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         const auto applied = applied_placements.find(placement.window.value());
-        return applied != applied_placements.end() && applied->second == placement;
+        if(applied == applied_placements.end() || applied->second != placement)
+        {
+            return false;
+        }
+        // The cache says "we already issued this placement for this
+        // window", but the cache is NOT proof that the window is
+        // currently AT that placement. External processes (most
+        // notably Chromium with HTML5 fullscreen) can resize a
+        // managed window in the background; on the next reconcile
+        // pass the cache equality above would incorrectly let us
+        // skip the SetWindowPos that would repair the drift, and
+        // the window would remain visually mis-positioned until
+        // the user does something that forces `options.force=true`
+        // (a focus event, an explicit layout command). Validate
+        // that actual screen geometry still matches the cached
+        // intent for visible placements; if not, force the caller
+        // through the full SetWindowPos path. Skip the rect compare
+        // when the user is actively moving / sizing this window
+        // (`active_move_size_windows` is populated for the lifetime
+        // of a SYSTEM_MOVESIZESTART / END window-event pair) so we
+        // never fight a user-driven drag with an unrelated reconcile
+        // arriving mid-gesture.
+        if(placement.visible)
+        {
+            const auto native = windows.resolve(placement.window);
+            if(native && !active_move_size_windows.contains(native->native_handle()))
+            {
+                if(const auto actual = visible_frame_rect(native->native_handle());
+                   actual && *actual != placement.rectangle)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /// Returns true the FIRST time a window flows through `apply_layout`,
@@ -613,13 +963,13 @@ struct Win32Backend::Impl final
     /// only by `EVENT_OBJECT_DESTROY` cleanup.
     [[nodiscard]] bool note_first_placement(core::WindowId window)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         return first_placement_attempted.insert(window.value()).second;
     }
 
     void prune_applied_placements(std::span<const core::Placement> placements)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         std::erase_if(
             applied_placements,
             [placements](const auto& item)
@@ -637,13 +987,13 @@ struct Win32Backend::Impl final
 
     [[nodiscard]] bool is_hidden_by_layout(core::WindowId window)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         return hidden_by_layout.contains(window.value());
     }
 
     [[nodiscard]] bool is_hidden_by_virtual_desktop(core::WindowId window)
     {
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         return hidden_by_virtual_desktop.contains(window.value());
     }
 
@@ -651,6 +1001,7 @@ struct Win32Backend::Impl final
     sync_workspace_desktops(std::span<const platform::WorkspaceDesktopSnapshot> workspaces)
     {
         auto synced = virtual_desktops.sync(workspaces, windows);
+        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
         for(const HWND moved : synced.moved_window_handles)
         {
             schedule_deferred_flash_stop(moved);
@@ -675,7 +1026,7 @@ struct Win32Backend::Impl final
                 last_observed_native_workspace = active_workspace->name;
             }
         }
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         hidden_by_virtual_desktop = synced.active ? std::move(synced.inactive_windows)
                                                   : std::unordered_set<std::uint64_t>{};
         if(!synced.succeeded)
@@ -697,7 +1048,7 @@ struct Win32Backend::Impl final
         {
             return false;
         }
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         if(active_move_size_windows.contains(window))
         {
             return false;
@@ -748,7 +1099,7 @@ struct Win32Backend::Impl final
         }
         core::Rect expected_rect;
         {
-            std::scoped_lock lock{placement_mutex};
+            const std::scoped_lock lock{placement_mutex};
             if(active_move_size_windows.contains(window))
             {
                 return SnapBackResult{};
@@ -788,6 +1139,7 @@ struct Win32Backend::Impl final
         // We use this to drive the acceptance counter; ordinary grow-
         // by-a-bit drift increments nothing.
         bool covers_monitor = false;
+        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HMONITOR pointer
         if(const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
            monitor != nullptr)
         {
@@ -804,50 +1156,125 @@ struct Win32Backend::Impl final
         }
         if(covers_monitor)
         {
-            // Honor the post-exit cooldown: if the engine recently
-            // transitioned this window OUT of a fullscreen-sized
-            // placement (the user pressed `$mod+f` to exit a
+            const bool blocked = external_fullscreen_acceptance_blocked.contains(id->value());
+            // Honor the sticky acceptance block: if the engine
+            // recently transitioned this window OUT of a fullscreen-
+            // sized placement (the user pressed `$mod+f` to exit a
             // workspace-fullscreen state), refuse to re-accept any
-            // external-fullscreen attempts until the cooldown expires.
-            // The browser's JS Fullscreen API may still think it owns
-            // the screen and re-assert the OS-level resize on every
-            // focus return; without the cooldown the acceptance
-            // counter would trip and the engine would silently re-
-            // enter fullscreen, undoing the user's explicit exit.
-            // The snap-back fast path still runs while the cooldown
-            // is active -- we just keep fighting the foreign process
-            // instead of accepting its state.
-            const auto cooldown_until =
-                external_fullscreen_acceptance_blocked_until.find(id->value());
-            const bool cooldown_active =
-                cooldown_until != external_fullscreen_acceptance_blocked_until.end()
-                && SteadyClock::now() < cooldown_until->second;
-            if(cooldown_until != external_fullscreen_acceptance_blocked_until.end()
-               && !cooldown_active)
+            // external-fullscreen attempts until the user explicitly
+            // opts back in (engine-driven re-fullscreen) or the
+            // window is destroyed. The browser's JS Fullscreen API
+            // may still think it owns the screen and re-assert the
+            // OS-level resize on every focus return; without the
+            // block the acceptance counter would trip and the engine
+            // would silently re-enter fullscreen, undoing the user's
+            // explicit exit. The snap-back fast path still runs while
+            // the block is active -- we just keep fighting the
+            // foreign process instead of accepting its state.
+            if(!blocked)
             {
-                external_fullscreen_acceptance_blocked_until.erase(cooldown_until);
-            }
-            if(!cooldown_active)
-            {
+                // First confirmed monitor-cover observation for a
+                // Chromium browser top-level: remember so future
+                // focus changes can re-prime its compositor surface
+                // (see `maybe_resync_chromium_compositor` and the
+                // `apply_layout` post-commit hook). Membership is
+                // sticky for the window's lifetime -- a single
+                // observation is enough to assume the JS Fullscreen
+                // API request will persist across focus toggles.
+                // Other top-levels (non-Chromium covers, custom
+                // shells doing their own fullscreen) are skipped:
+                // they don't exhibit Chromium's
+                // `background_fullscreen_hack_` surface-stuck-at-
+                // monitor-bounds behaviour the resync path is built
+                // to repair.
+                if(is_chromium_browser_top_level(window))
+                {
+                    const std::scoped_lock lock{placement_mutex};
+                    const bool inserted =
+                        chromium_external_fullscreen_observed.insert(id->value()).second;
+                    if(inserted)
+                    {
+                        // This window now has a defendable cover and
+                        // is by construction in visible_placements
+                        // (checked above). Arm the defense timer so
+                        // background re-asserts get snapped back
+                        // within ~15 ms even if the LOCATIONCHANGE
+                        // event-driven path is delayed; the timer
+                        // self-stops once no defendable visible
+                        // targets remain.
+                        arm_fullscreen_defense_timer();
+                    }
+                }
                 auto& counter = consecutive_external_fullscreen_observations[id->value()];
                 ++counter;
+                yucca::platform::focus_trace(
+                    "fs.snapback.covers",
+                    "id=" + std::to_string(id->value()) + " counter=" + std::to_string(counter)
+                );
                 if(counter >= external_fullscreen_acceptance_threshold)
                 {
-                    // Foreign process has resisted the snap-back too many
-                    // times. Sync the engine to workspace-fullscreen so
-                    // the next `$mod+f` toggles out cleanly instead of
-                    // silently re-arming the fullscreen state.
-                    result.accept_event = core::Event{core::WindowMaximizedChangedEvent{
-                        .window = *id,
-                        .maximized = true,
-                    }};
-                    counter = 0;
-                    // Don't issue another snap-back this round: we have
-                    // given up on the race, and a redundant SetWindowPos
-                    // would just add to the flicker the user already
-                    // sees.
-                    return result;
+                    // Foreground gating: only accept the foreign
+                    // process's monitor-cover state into the engine
+                    // when the window is currently foreground. A
+                    // background cover sequence is either (a) the
+                    // user returning to a workspace whose Chromium
+                    // browser keeps re-asserting JS fullscreen at
+                    // ~1 Hz, or (b) Edge's `background_fullscreen_
+                    // hack_` re-expanding during a focus change to
+                    // a neighbour -- neither expresses user intent
+                    // to fullscreen, so accepting would silently
+                    // engine-fullscreen a window the user wants
+                    // tiled and force them to re-focus the window
+                    // to trigger Chromium's `OnActivateApp(WA_
+                    // ACTIVE)` cleanup. Keep snapping back instead;
+                    // the defense timer absorbs the cadence.
+                    if(!is_foreground_managed_id(id->value()))
+                    {
+                        yucca::platform::focus_trace(
+                            "fs.snapback.accept_gated_background",
+                            "id=" + std::to_string(id->value())
+                                + " counter=" + std::to_string(counter)
+                        );
+                        counter = 0;
+                        // Fall through to snap_window_to_tile below.
+                    }
+                    else
+                    {
+                        yucca::platform::focus_trace(
+                            "fs.snapback.accept",
+                            "id=" + std::to_string(id->value())
+                        );
+                        // Foreign process has resisted the snap-back too many
+                        // times AND the window is foreground -- the user is
+                        // actively driving the fullscreen state. Sync the
+                        // engine to workspace-fullscreen so the next
+                        // `$mod+f` toggles out cleanly instead of silently
+                        // re-arming the fullscreen state.
+                        result.accept_event = core::Event{core::WindowMaximizedChangedEvent{
+                            .window = *id,
+                            .maximized = true,
+                        }};
+                        counter = 0;
+                        // Don't issue another snap-back this round: we have
+                        // given up on the race, and a redundant SetWindowPos
+                        // would just add to the flicker the user already
+                        // sees.
+                        return result;
+                    }
                 }
+            }
+            else
+            {
+                // The sticky block is active and the browser is
+                // asserting monitor cover. Trace the observation and
+                // fall through to the single snap-back below; do not
+                // increment the acceptance counter (the user has
+                // explicitly opted out of external fullscreen for
+                // this window).
+                yucca::platform::focus_trace(
+                    "fs.snapback.covers_blocked",
+                    "id=" + std::to_string(id->value())
+                );
             }
         }
         else
@@ -855,14 +1282,37 @@ struct Win32Backend::Impl final
             consecutive_external_fullscreen_observations.erase(id->value());
         }
 
-        // Translate the engine placement rectangle to a Win32
-        // SetWindowPos target the same way `prepare_visible_placement`
-        // does (compensating for the DWM extended-frame margin so
-        // visible bounds land on the tile, not the shadow). We don't
-        // call into `prepare_visible_placement` here because that
-        // path includes side effects (SW_RESTORE on maximized
-        // windows, ASYNCWINDOWPLACEMENT on minimized ones) we don't
-        // want for the snap-back fast path.
+        if(snap_window_to_tile(window, expected_rect))
+        {
+            result.snapped = true;
+        }
+        return result;
+    }
+
+    /// Issues a `SetWindowPos` that re-places `window` at
+    /// `expected_rect` in screen coordinates, compensating for the
+    /// DWM extended-frame margin the same way
+    /// `prepare_visible_placement` does (so visible bounds land on
+    /// the tile, not the drop-shadow). Decides between synchronous
+    /// and asynchronous SetWindowPos based on whether the target
+    /// thread responds to a 50 ms `SendMessageTimeout` ping:
+    ///
+    ///   - Responsive: synchronous `SetWindowPos` (no
+    ///     `SWP_ASYNCWINDOWPOS`). The call blocks until the target
+    ///     thread has dispatched WM_WINDOWPOSCHANGING /
+    ///     WM_WINDOWPOSCHANGED, which means our move is committed
+    ///     BEFORE any reassertion the target had queued behind
+    ///     ours. This is what lets Yucca win the SetWindowPos race
+    ///     against Chromium's renderer-driven fullscreen
+    ///     reassertion loop.
+    ///   - Hung: asynchronous fallback so the WinEvent worker
+    ///     thread is never stuck on a wedged browser.
+    ///
+    /// Returns `true` iff `SetWindowPos` was issued (false on
+    /// degenerate width / height — usually a transient window-
+    /// destruction race).
+    [[nodiscard]] bool snap_window_to_tile(HWND window, const core::Rect& expected_rect)
+    {
         RECT target = rect_to_win32(expected_rect);
         RECT raw_window{};
         if(GetWindowRect(window, &raw_window) != FALSE)
@@ -879,19 +1329,78 @@ struct Win32Backend::Impl final
         const int height = target.bottom - target.top;
         if(width <= 0 || height <= 0)
         {
-            return result;
+            return false;
         }
-        static_cast<void>(SetWindowPos(
-            window,
-            nullptr,
-            target.left,
-            target.top,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS
-        ));
-        result.snapped = true;
-        return result;
+        // SWP_NOSENDCHANGING suppresses delivery of WM_WINDOWPOSCHANGING
+        // to the target. Chromium's top-level fullscreen window proc
+        // intercepts that message and rewrites the WINDOWPOS rect back
+        // to monitor bounds while its FullscreenController state is
+        // active; without this flag our snap is silently overwritten
+        // by the target itself before the commit. The regular layout
+        // path (`layout_window_position_flags`) already uses
+        // SWP_NOSENDCHANGING for the same reason -- this defense path
+        // must not be strictly weaker than the normal apply path.
+        //
+        // For Chromium browser top-levels specifically, suppressing
+        // WM_WINDOWPOSCHANGING also skips Chromium's internal
+        // `sent_window_size_changing_` bookkeeping, which gates the
+        // renderer's viewport recompute against the
+        // `background_fullscreen_hack_` branch. When the page is in
+        // JS fullscreen and Chromium is unfocused, that gate triggers
+        // and the video element keeps painting at the cached monitor-
+        // bounds size while the HWND is at tile bounds (visible as a
+        // distorted / off-size video). We pre-inject
+        // WM_WINDOWPOSCHANGING via `prime_chromium_size_propagation`
+        // so Chromium sets the flag before our suppressed snap, and
+        // the WM_WINDOWPOSCHANGED that Windows still delivers passes
+        // through the gate cleanly.
+        UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+        const bool responsive = window_thread_is_responsive(window);
+        if(!responsive)
+        {
+            flags |= SWP_ASYNCWINDOWPOS;
+        }
+        const bool chromium = responsive && is_chromium_browser_top_level(window);
+        if(chromium)
+        {
+            prime_chromium_size_propagation(window, target);
+        }
+        const BOOL swp_ok =
+            SetWindowPos(window, nullptr, target.left, target.top, width, height, flags);
+        {
+            // Diagnostic: log expected vs actual-before-snap, IsZoomed,
+            // and whether we took the sync or async path. Lets the next
+            // reproduction classify the failure mode (placement primitive
+            // race vs cache stale vs wrong target rect vs visual-only).
+            RECT after{};
+            const BOOL got_after = GetWindowRect(window, &after);
+            char buf[256];
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "expected=[%ld,%ld %ldx%ld] actual_pre=[%ld,%ld %ldx%ld] "
+                "actual_post=[%ld,%ld %ldx%ld] zoomed=%d responsive=%d "
+                "chromium=%d swp_ok=%d",
+                static_cast<long>(target.left),
+                static_cast<long>(target.top),
+                static_cast<long>(width),
+                static_cast<long>(height),
+                static_cast<long>(raw_window.left),
+                static_cast<long>(raw_window.top),
+                static_cast<long>(raw_window.right - raw_window.left),
+                static_cast<long>(raw_window.bottom - raw_window.top),
+                got_after != FALSE ? static_cast<long>(after.left) : -1L,
+                got_after != FALSE ? static_cast<long>(after.top) : -1L,
+                got_after != FALSE ? static_cast<long>(after.right - after.left) : -1L,
+                got_after != FALSE ? static_cast<long>(after.bottom - after.top) : -1L,
+                IsZoomed(window) != FALSE ? 1 : 0,
+                responsive ? 1 : 0,
+                chromium ? 1 : 0,
+                swp_ok != FALSE ? 1 : 0
+            );
+            yucca::platform::focus_trace("fs.snap.swp", buf);
+        }
+        return true;
     }
 
     /// Re-positions the focus-border overlay strips around the
@@ -950,6 +1459,10 @@ struct Win32Backend::Impl final
             {
                 last_observed_native_workspace = *workspace;
                 pending_native_workspace_confirmation.reset();
+                yucca::platform::focus_trace(
+                    "bk.native_ws.pending_confirm_match",
+                    "ws=" + *workspace
+                );
                 return std::nullopt;
             }
             if(SteadyClock::now() < pending_native_workspace_confirmation_until)
@@ -963,8 +1476,10 @@ struct Win32Backend::Impl final
         {
             return std::nullopt;
         }
+        const std::string previous = last_observed_native_workspace.value_or("<none>");
         last_observed_native_workspace = *workspace;
         virtual_desktops.note_native_workspace_event();
+        yucca::platform::focus_trace("bk.native_ws.emit", "from=" + previous + " to=" + *workspace);
         return core::Event{core::WorkspaceActivatedEvent{.name = *workspace}};
     }
 
@@ -988,8 +1503,16 @@ struct Win32Backend::Impl final
             // Restore transition: no event needed because layout already
             // reflects the tiled state. The runtime would just re-apply
             // the same placements.
+            yucca::platform::focus_trace(
+                "fs.native_maximize.restore",
+                "id=" + std::to_string(id->value())
+            );
             return std::nullopt;
         }
+        yucca::platform::focus_trace(
+            "fs.native_maximize.zoom",
+            "id=" + std::to_string(id->value())
+        );
         return core::Event{core::WindowMaximizedChangedEvent{
             .window = *id,
             .maximized = true,
@@ -1003,7 +1526,7 @@ struct Win32Backend::Impl final
         {
             return std::nullopt;
         }
-        std::scoped_lock lock{placement_mutex};
+        const std::scoped_lock lock{placement_mutex};
         if(event == EVENT_SYSTEM_MOVESIZESTART)
         {
             active_move_size_windows.insert_or_assign(
@@ -1079,6 +1602,7 @@ struct Win32Backend::Impl final
             GetAncestor(window, GA_ROOT),
             GetAncestor(window, GA_ROOTOWNER),
         };
+        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
         for(const HWND candidate : candidates)
         {
             if(candidate == nullptr || is_backend_window(candidate))
@@ -1091,6 +1615,7 @@ struct Win32Backend::Impl final
             }
         }
 
+        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
         for(const HWND candidate : candidates)
         {
             if(candidate == nullptr || is_backend_window(candidate))
@@ -1120,15 +1645,59 @@ struct Win32Backend::Impl final
 
     bool enqueue(core::Event event) noexcept
     {
-        return event_queue.try_push(std::move(event));
+        const bool is_reconcile = std::holds_alternative<core::ReconcileRequestedEvent>(event);
+        const std::string_view event_name = event_type_name(event);
+        const bool pushed = event_queue.try_push(std::move(event));
+        if(pushed)
+        {
+            // Wake the message pump so `poll_events` returns promptly
+            // with the freshly-pushed event. WinEvent callbacks
+            // (`EVENT_SYSTEM_FOREGROUND`, minimize/destroy) run inside
+            // `GetMessage` but do NOT cause it to return on their own;
+            // without an explicit wake, enqueued events sit in the
+            // queue until the OS happens to post a real window message
+            // (hotkey, timer, mouse, ...) to unblock the pump. That
+            // shows up as the daemon "queueing events and processing
+            // them in random bursts". Posting WM_NULL turns every
+            // enqueue into a self-contained wake.
+            yucca::platform::focus_trace(
+                "pump.enqueue",
+                std::string{"type="} + std::string{event_name}
+            );
+            wake_message_loop();
+        }
+        else if(is_reconcile)
+        {
+            // Coalesced — a reconcile is already in flight, no wake needed.
+            // EVENT_OBJECT_CREATE alone can fire >10 Hz on a busy desktop;
+            // this branch is the hot path while a browser, IDE, or chat
+            // client churns popups, so the trace is deliberately omitted
+            // to avoid drowning the focus log.
+        }
+        else
+        {
+            yucca::platform::focus_trace(
+                "pump.enqueue",
+                std::string{"queue_full=1 type="} + std::string{event_name}
+            );
+        }
+        return pushed;
     }
 
-    void wake_message_loop() noexcept
+    void wake_message_loop() const noexcept
     {
+        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
         const HWND window = message_window.native_handle();
         if(window != nullptr)
         {
-            static_cast<void>(PostMessageW(window, WM_NULL, 0, 0));
+            const BOOL posted = PostMessageW(window, WM_NULL, 0, 0);
+            if(posted == FALSE)
+            {
+                yucca::platform::focus_trace(
+                    "pump.wake",
+                    "PostMessageW_failed=" + std::to_string(GetLastError())
+                );
+            }
         }
     }
 
@@ -1145,7 +1714,11 @@ struct Win32Backend::Impl final
     /// started lazily and torn down by `pump_pending_flash_stops` when
     /// the map drains, so the cost is zero when no cross-desktop
     /// activity is happening.
-    void schedule_deferred_flash_stop(HWND window) noexcept
+    ///
+    /// Not marked `noexcept`: the deferred-stop map inserts allocate;
+    /// `std::bad_alloc` is treated as a fatal condition consistent
+    /// with the rest of the backend.
+    void schedule_deferred_flash_stop(HWND window)
     {
         if(window == nullptr)
         {
@@ -1208,12 +1781,392 @@ struct Win32Backend::Impl final
         }
     }
 
+    /// Registers the `WM_TIMER` that drives `pump_fullscreen_defense`,
+    /// if it isn't already armed. Called from `remember_placement`
+    /// (actor thread) the moment a window is added to
+    /// `external_fullscreen_acceptance_blocked`, so the defense loop
+    /// starts as soon as the sticky block is in force. Idempotent --
+    /// a redundant call short-circuits via `fullscreen_defense_timer_active`.
+    void arm_fullscreen_defense_timer()
+    {
+        if(fullscreen_defense_timer_active || message_window.native_handle() == nullptr)
+        {
+            return;
+        }
+        if(SetTimer(
+               message_window.native_handle(),
+               fullscreen_defense_timer_id,
+               fullscreen_defense_interval_ms,
+               nullptr
+           )
+           != 0)
+        {
+            fullscreen_defense_timer_active = true;
+        }
+    }
+
+    /// Reports whether the current foreground HWND, walked up
+    /// `GA_ROOT` / `GA_ROOTOWNER` the way `id_for_window` does (so
+    /// Edge child HWNDs map to the managed root), resolves to a
+    /// managed window with id `expected_id`. Used by both the
+    /// snap-back acceptance gate and the defense-timer background
+    /// filter so they agree about what "foreground" means for a
+    /// browser top-level.
+    [[nodiscard]] bool is_foreground_managed_id(std::uint64_t expected_id)
+    {
+        if(const auto id = foreground_window_id())
+        {
+            return id->value() == expected_id;
+        }
+        return false;
+    }
+
+    /// Invoked by `WM_TIMER` once per `fullscreen_defense_interval_ms`
+    /// while the timer is armed. For each window in
+    /// `external_fullscreen_acceptance_blocked` -- and each Chromium
+    /// browser top-level in `chromium_external_fullscreen_observed`
+    /// that is NOT currently foreground -- compares the actual HWND
+    /// rect against the engine's expected placement and force-snaps
+    /// any window that has GROWN past expected (the external-
+    /// fullscreen pattern Chromium re-asserts at ~1 Hz while the
+    /// browser is unfocused). Shrinks and pure moves are left alone
+    /// so the normal layout queue handles them with full diff logic.
+    ///
+    /// The blocked set always participates ("the user explicitly
+    /// opted out of external fullscreen for this window"). The
+    /// Chromium-observed set participates ONLY when the window is
+    /// not foreground: a foreground browser that just expanded is
+    /// a legitimate fullscreen attempt (F11, page request) which
+    /// must be left alone so the `LOCATIONCHANGE` acceptance counter
+    /// in `try_snap_back_after_location_change` can recognise it.
+    /// Snapping foreground fullscreen attempts would silently undo
+    /// the user's intent.
+    ///
+    /// The poll is intentionally fast: a `LOCATIONCHANGE` reaches
+    /// the hook thread ~4 ms after Chromium's expand, so a foreign-
+    /// process reassert that lands BETWEEN two `LOCATIONCHANGE`
+    /// events (Chromium suppressed the event, the WinEvent worker
+    /// thread was briefly blocked, etc.) would otherwise paint
+    /// until the next event arrived. Polling at ~8 ms cadence
+    /// (`WM_TIMER`'s effective resolution caps around 15 ms)
+    /// guarantees we observe any drift within roughly one compositor
+    /// frame and commit our snap-back before DWM composites the
+    /// next.
+    ///
+    /// Most ticks observe no drift and cost only one `GetWindowRect`
+    /// per defendable window. Only an observed drift triggers
+    /// `snap_window_to_tile`, which in turn does the
+    /// `prime_chromium_size_propagation` round-trip; so the
+    /// `SendMessageTimeout` amortizes to roughly the foreign-process
+    /// reassert cadence (~1 Hz) rather than the polling cadence.
+    ///
+    /// Self-stop is keyed on whether the snapshot produced any
+    /// defendable visible targets (not raw set non-emptiness): the
+    /// Chromium-observed set is sticky for window lifetime, so
+    /// without that gate the timer would run forever for any
+    /// Chromium browser that ever HTML5-fullscreened, even after
+    /// the window's workspace was hidden.
+    void pump_fullscreen_defense() noexcept
+    {
+        struct DefenseTarget final
+        {
+            HWND hwnd;
+            std::uint64_t id;
+            core::Rect expected;
+        };
+        std::vector<DefenseTarget> targets;
+        try
+        {
+            const std::scoped_lock lock{placement_mutex};
+            const auto consider = [&](std::uint64_t id,
+                                      bool require_background) -> std::optional<DefenseTarget>
+            {
+                const auto expected_it = visible_placements.find(id);
+                if(expected_it == visible_placements.end())
+                {
+                    return std::nullopt;
+                }
+                const auto native = windows.resolve(core::WindowId{id});
+                if(!native)
+                {
+                    return std::nullopt;
+                }
+                // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+                const HWND hwnd = native->native_handle();
+                if(hwnd == nullptr || active_move_size_windows.contains(hwnd))
+                {
+                    return std::nullopt;
+                }
+                if(require_background && is_foreground_managed_id(id))
+                {
+                    return std::nullopt;
+                }
+                return DefenseTarget{hwnd, id, expected_it->second};
+            };
+            targets.reserve(
+                external_fullscreen_acceptance_blocked.size()
+                + chromium_external_fullscreen_observed.size()
+            );
+            for(const auto id : external_fullscreen_acceptance_blocked)
+            {
+                if(auto target = consider(id, false))
+                {
+                    targets.push_back(*std::move(target));
+                }
+            }
+            for(const auto id : chromium_external_fullscreen_observed)
+            {
+                // Skip ids already covered by the blocked sweep so a
+                // single window in both sets isn't snapped twice per
+                // tick.
+                if(external_fullscreen_acceptance_blocked.contains(id))
+                {
+                    continue;
+                }
+                if(auto target = consider(id, true))
+                {
+                    targets.push_back(*std::move(target));
+                }
+            }
+        }
+        catch(...)
+        {
+            // Snapshot failed (allocation, mutex). Skip this tick;
+            // next tick will retry. Cheaper than letting the
+            // exception propagate out of a WM_TIMER handler.
+            return;
+        }
+        for(const auto& target : targets)
+        {
+            if(IsWindow(target.hwnd) == FALSE)
+            {
+                continue;
+            }
+            const auto current = visible_frame_rect(target.hwnd);
+            if(!current || *current == target.expected)
+            {
+                continue;
+            }
+            // Only force-snap on GROW (the external-fullscreen
+            // signature). Match the gating used by
+            // try_snap_back_after_location_change so the defense
+            // path never disagrees with the event-driven path about
+            // when a drift is actionable.
+            if(current->width() <= target.expected.width()
+               && current->height() <= target.expected.height())
+            {
+                continue;
+            }
+            yucca::platform::focus_trace(
+                "fs.defense.drift",
+                "id=" + std::to_string(target.id) + " current=[" + std::to_string(current->x())
+                    + "," + std::to_string(current->y()) + " " + std::to_string(current->width())
+                    + "x" + std::to_string(current->height()) + "] expected=["
+                    + std::to_string(target.expected.x()) + ","
+                    + std::to_string(target.expected.y()) + " "
+                    + std::to_string(target.expected.width()) + "x"
+                    + std::to_string(target.expected.height()) + "]"
+            );
+            static_cast<void>(snap_window_to_tile(target.hwnd, target.expected));
+        }
+        // Self-stop when the snapshot found zero defendable visible
+        // targets. Re-arm happens in `arm_fullscreen_defense_timer`
+        // (called from `remember_placement` for blocked-set inserts
+        // and from `try_snap_back_after_location_change` for new
+        // chromium-observed inserts) so a workspace that re-tiles a
+        // previously-observed window restarts the timer.
+        if(targets.empty() && fullscreen_defense_timer_active
+           && message_window.native_handle() != nullptr)
+        {
+            static_cast<void>(
+                KillTimer(message_window.native_handle(), fullscreen_defense_timer_id)
+            );
+            fullscreen_defense_timer_active = false;
+        }
+    }
+
+    /// The DWM-cloak workaround that previously lived here (cloaking
+    /// the outgoing Chromium browser before `SetForegroundWindow`,
+    /// safety pump, suspend/resume sweep) failed on Edge top-levels
+    /// running in AppContainer: `DwmSetWindowAttribute(...DWMWA_CLOAK)`
+    /// returned `E_ACCESSDENIED` (`hr=0x80070005`) for those windows,
+    /// so the cloak never armed and the path only added DWM round
+    /// trips while never hiding any flicker. The path was removed in
+    /// favour of `force_chromium_compositor_resync` below, which
+    /// attacks the root cause (a renderer compositor surface stuck at
+    /// monitor bounds when Chromium's `background_fullscreen_hack_`
+    /// arms on `WM_KILLFOCUS` while a JS-fullscreen video element is
+    /// held) instead of trying to win the DWM frame race against
+    /// Chromium's expansion.
+
+    /// Forces Chromium to re-sync its renderer compositor surface to
+    /// `target` for `window`. Used to repair the
+    /// "video renders for monitor-sized surface, HWND clips to tile,
+    /// user sees only a slice" artifact that arises when Chromium's
+    /// `background_fullscreen_hack_` arms (on `WM_KILLFOCUS` while
+    /// the page holds a JS Fullscreen API request) and the HWND
+    /// stays at tile bounds while the renderer commits to a monitor-
+    /// sized output surface.
+    ///
+    /// Mechanism mirrors the snap-back path inside
+    /// `snap_window_to_tile`: pre-send `WM_WINDOWPOSCHANGING` so
+    /// Chromium's `HWNDMessageHandler` sets its
+    /// `sent_window_size_changing_` flag (which gates the
+    /// `ClientAreaSizeChanged` path the renderer reads its viewport
+    /// from while the hack is active), then issue a synchronous
+    /// `SetWindowPos` with `SWP_NOSENDCHANGING` so Chromium can't
+    /// rewrite our tile bounds back to monitor bounds and the
+    /// `WM_WINDOWPOSCHANGED` Windows still delivers carries the
+    /// tile size into the renderer.
+    ///
+    /// Refuses on non-Chromium top-levels, hung threads, and
+    /// degenerate target rects (transient destruction race). The
+    /// caller is responsible for membership in
+    /// `chromium_external_fullscreen_observed`, dedupe, and
+    /// `IsWindow` / `IsIconic` / `active_move_size_windows` gates --
+    /// see `maybe_resync_chromium_compositor` for the canonical
+    /// orchestration.
+    bool force_chromium_compositor_resync(HWND window, const RECT& target) noexcept
+    {
+        if(window == nullptr)
+        {
+            return false;
+        }
+        const int width = target.right - target.left;
+        const int height = target.bottom - target.top;
+        if(width <= 0 || height <= 0)
+        {
+            return false;
+        }
+        if(!window_thread_is_responsive(window))
+        {
+            yucca::platform::focus_trace(
+                "fs.reprime.skip",
+                std::string{"reason=hung hwnd="}
+                    + std::to_string(reinterpret_cast<std::uintptr_t>(window))
+            );
+            return false;
+        }
+        if(!is_chromium_browser_top_level(window))
+        {
+            return false;
+        }
+        prime_chromium_size_propagation(window, target);
+        constexpr UINT flags =
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+        const BOOL swp_ok =
+            SetWindowPos(window, nullptr, target.left, target.top, width, height, flags);
+        char buf[192];
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "hwnd=%p target=[%ld,%ld %ldx%ld] swp_ok=%d",
+            static_cast<void*>(window),
+            static_cast<long>(target.left),
+            static_cast<long>(target.top),
+            static_cast<long>(width),
+            static_cast<long>(height),
+            swp_ok != FALSE ? 1 : 0
+        );
+        yucca::platform::focus_trace("fs.reprime.swp", buf);
+        return swp_ok != FALSE;
+    }
+
+    /// High-level orchestration around `force_chromium_compositor_resync`:
+    /// snapshots HWND + visible placement + dedupe state under
+    /// `placement_mutex`, releases the lock before any Win32 round
+    /// trips (`extended_frame_bounds`, `SendMessageTimeoutW`,
+    /// `SetWindowPos`), and resyncs only when the window is
+    /// (a) in `chromium_external_fullscreen_observed`, (b) has a
+    /// current visible placement, (c) not iconic, (d) not in an
+    /// active move/size drag, and (e) has not been resynced within
+    /// `dedupe_window`.
+    ///
+    /// `dedupe_window` lets the two callsites
+    /// (`Win32Backend::focus_window` + the
+    /// `EVENT_SYSTEM_FOREGROUND` hook) collapse the two events a
+    /// single user-initiated focus transition produces into a single
+    /// resync; ~100 ms is enough to merge those without dropping an
+    /// independent focus change made a heartbeat later.
+    bool maybe_resync_chromium_compositor(std::uint64_t id, std::chrono::milliseconds dedupe_window)
+    {
+        core::Rect visible_rect;
+        const auto now = SteadyClock::now();
+        try
+        {
+            const std::scoped_lock lock{placement_mutex};
+            if(!chromium_external_fullscreen_observed.contains(id))
+            {
+                return false;
+            }
+            const auto placement_it = visible_placements.find(id);
+            if(placement_it == visible_placements.end())
+            {
+                return false;
+            }
+            if(const auto last_it = chromium_compositor_resync_dedupe.find(id);
+               last_it != chromium_compositor_resync_dedupe.end()
+               && now - last_it->second < dedupe_window)
+            {
+                return false;
+            }
+            visible_rect = placement_it->second;
+            chromium_compositor_resync_dedupe[id] = now;
+        }
+        catch(...)
+        {
+            return false;
+        }
+        const auto native = windows.resolve(core::WindowId{id});
+        if(!native)
+        {
+            return false;
+        }
+        // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+        const HWND hwnd = native->native_handle();
+        if(hwnd == nullptr || IsWindow(hwnd) == FALSE || IsIconic(hwnd) != FALSE)
+        {
+            return false;
+        }
+        {
+            const std::scoped_lock lock{placement_mutex};
+            if(active_move_size_windows.contains(hwnd))
+            {
+                return false;
+            }
+        }
+        // DWM extended-frame compensation runs outside the placement
+        // lock for the same deadlock-avoidance reason `snap_window_to_tile`
+        // uses: `DwmGetWindowAttribute` is an IPC round trip and must
+        // not happen while we hold a backend mutex a hook thread can
+        // also take.
+        RECT target = rect_to_win32(visible_rect);
+        RECT raw_window{};
+        if(GetWindowRect(hwnd, &raw_window) != FALSE)
+        {
+            if(const auto frame = extended_frame_bounds(hwnd))
+            {
+                target.left -= frame->left - raw_window.left;
+                target.top -= frame->top - raw_window.top;
+                target.right += raw_window.right - frame->right;
+                target.bottom += raw_window.bottom - frame->bottom;
+            }
+        }
+        yucca::platform::focus_trace("fs.reprime.start", "id=" + std::to_string(id));
+        return force_chromium_compositor_resync(hwnd, target);
+    }
+
     static LRESULT CALLBACK
     window_proc(HWND window, UINT message, WPARAM word_param, LPARAM long_param)
     {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- Win32 GWLP_USERDATA stores a
+        // user-supplied uintptr_t; the cast back to our `Impl*` is mandatory and
+        // matches the SetWindowLongPtrW call below.
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         if(message == WM_NCCREATE)
         {
+            // NOLINTNEXTLINE(performance-no-int-to-ptr) -- WM_NCCREATE delivers the
+            // CREATESTRUCTW pointer through `long_param` per the Win32 ABI.
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(long_param);
             self = static_cast<Impl*>(create->lpCreateParams);
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
@@ -1225,18 +2178,6 @@ struct Win32Backend::Impl final
 
         try
         {
-            if(message == WM_HOTKEY)
-            {
-                auto binding = self->hotkeys.key_for(static_cast<int>(word_param));
-                if(binding)
-                {
-                    static_cast<void>(self->enqueue(core::HotkeyPressedEvent{
-                        .binding = std::move(*binding),
-                        .foreground_window = self->foreground_window_id(),
-                    }));
-                }
-                return 0;
-            }
             if(message == self->shell_message)
             {
                 static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
@@ -1251,6 +2192,11 @@ struct Win32Backend::Impl final
             if(message == WM_TIMER && word_param == flash_pump_timer_id)
             {
                 self->pump_pending_flash_stops();
+                return 0;
+            }
+            if(message == WM_TIMER && word_param == fullscreen_defense_timer_id)
+            {
+                self->pump_fullscreen_defense();
                 return 0;
             }
             if(message == WM_POWERBROADCAST)
@@ -1283,6 +2229,15 @@ struct Win32Backend::Impl final
                         self->flash_pump_timer_active = false;
                     }
                     self->pending_flash_stops.clear();
+                    if(self->fullscreen_defense_timer_active
+                       && self->message_window.native_handle() != nullptr)
+                    {
+                        static_cast<void>(KillTimer(
+                            self->message_window.native_handle(),
+                            fullscreen_defense_timer_id
+                        ));
+                        self->fullscreen_defense_timer_active = false;
+                    }
                     static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
                 }
                 return TRUE;
@@ -1313,7 +2268,7 @@ struct Win32Backend::Impl final
     {
         try
         {
-            std::scoped_lock callback_lock{win_event_callback_mutex()};
+            const std::scoped_lock callback_lock{win_event_callback_mutex()};
             auto* self = active_instance().load(std::memory_order_acquire);
             if(self == nullptr || self->is_backend_window(window) || object_id != OBJID_WINDOW
                || child_id != CHILDID_SELF)
@@ -1391,11 +2346,68 @@ struct Win32Backend::Impl final
             {
                 if(IsIconic(window) != FALSE)
                 {
+                    yucca::platform::focus_trace("hook.fg", "skip=iconic");
                     return;
                 }
-                if(const auto id = self->id_for_window(window))
+                const auto new_id = self->id_for_window(window);
+                // If the foreground changed off a previously-managed
+                // Chromium browser top-level we observed covering
+                // its monitor, re-prime its compositor surface so
+                // the renderer recommits to tile bounds. Chromium's
+                // `background_fullscreen_hack_` arms on the
+                // `WM_KILLFOCUS` the OS has already dispatched by
+                // the time this hook fires, and without the resync
+                // the next paint would land at monitor bounds and
+                // be clipped to the tile, leaving the user with a
+                // monitor-anchored slice of the video. The dedupe
+                // window inside `maybe_resync_chromium_compositor`
+                // collapses this resync with the one
+                // `Win32Backend::focus_window` already issued for
+                // the same transition (we did the actual focus
+                // change ourselves) into a single net Win32 round
+                // trip. WinEvent hooks all serialize on the same
+                // worker thread so the plain `optional` field needs
+                // no mutex.
+                const auto previous_id = self->last_observed_foreground_id;
+                self->last_observed_foreground_id = new_id;
+                if(previous_id && (!new_id || previous_id->value() != new_id->value()))
                 {
-                    static_cast<void>(self->enqueue(core::WindowFocusedEvent{.window = *id}));
+                    static_cast<void>(self->maybe_resync_chromium_compositor(
+                        previous_id->value(),
+                        std::chrono::milliseconds{100}
+                    ));
+                }
+                if(new_id)
+                {
+                    char buf[128];
+                    std::snprintf(
+                        buf,
+                        sizeof(buf),
+                        "hwnd=%p id=%llu",
+                        static_cast<void*>(window),
+                        static_cast<unsigned long long>(new_id->value())
+                    );
+                    yucca::platform::focus_trace("hook.fg.enqueue", buf);
+                    static_cast<void>(self->enqueue(
+                        core::WindowFocusedEvent{
+                            .window = *new_id,
+                            // The OS has already moved foreground to this
+                            // window by the time this hook fires, so the
+                            // controller must NOT call back into
+                            // `backend.focus_window`. Doing so would
+                            // synthesize another foreground change, fire
+                            // this hook again, and replenish a stale event
+                            // queue indefinitely -- the focus storm.
+                            .foreground_already_changed = true,
+                        }
+                    ));
+                }
+                else
+                {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "hwnd=%p", static_cast<void*>(window));
+                    yucca::platform::focus_trace("hook.fg", "skip=unknown_id");
+                    yucca::platform::focus_trace("hook.fg", buf);
                 }
                 return;
             }
@@ -1404,10 +2416,12 @@ struct Win32Backend::Impl final
             {
                 if(const auto id = self->windows.known_id_for(window))
                 {
-                    static_cast<void>(self->enqueue(core::WindowMinimizedChangedEvent{
-                        .window = *id,
-                        .minimized = event == EVENT_SYSTEM_MINIMIZESTART,
-                    }));
+                    static_cast<void>(self->enqueue(
+                        core::WindowMinimizedChangedEvent{
+                            .window = *id,
+                            .minimized = event == EVENT_SYSTEM_MINIMIZESTART,
+                        }
+                    ));
                 }
                 return;
             }
@@ -1418,10 +2432,12 @@ struct Win32Backend::Impl final
                 {
                     self->last_zoomed_state.erase(id->value());
                     self->consecutive_external_fullscreen_observations.erase(id->value());
-                    self->external_fullscreen_acceptance_blocked_until.erase(id->value());
+                    self->external_fullscreen_acceptance_blocked.erase(id->value());
                     {
-                        std::scoped_lock lock{self->placement_mutex};
+                        const std::scoped_lock lock{self->placement_mutex};
                         self->first_placement_attempted.erase(id->value());
+                        self->chromium_external_fullscreen_observed.erase(id->value());
+                        self->chromium_compositor_resync_dedupe.erase(id->value());
                     }
                     // Window is gone, so there's nothing left to
                     // restore. Drop the saved chrome bits silently;
@@ -1458,7 +2474,7 @@ struct Win32Backend::Impl final
         }
         try
         {
-            std::scoped_lock callback_lock{win_event_callback_mutex()};
+            const std::scoped_lock callback_lock{win_event_callback_mutex()};
             auto* self = active_instance().load(std::memory_order_acquire);
             if(self == nullptr)
             {
@@ -1482,7 +2498,8 @@ struct Win32Backend::Impl final
 
     Impl() : instance_lock{SingleInstanceLock::create(instance_mutex_name)}
     {
-        static_cast<void>(SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        static_cast<void>(
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         );
         message_window = MessageWindow::create(message_window_class, &Impl::window_proc, this);
         focus_border = FocusBorderOverlay::create();
@@ -1490,17 +2507,48 @@ struct Win32Backend::Impl final
         // Route tab-strip left clicks through the same event path
         // hotkey-driven focus uses. The callback runs on the message
         // pump thread (same thread that drains the queue), so a plain
-        // enqueue + WM_NULL wake is enough -- no locking needed.
+        // enqueue is enough -- `enqueue` itself wakes the pump.
+        //
+        // We deliberately leave `foreground_already_changed = false`
+        // (the default) on this event. The tab-strip overlay is
+        // `WS_EX_NOACTIVATE`, so clicking it does NOT move OS
+        // foreground -- the controller must drive
+        // `backend.focus_window` itself to surface the now-visible
+        // tab.
         tab_bar.set_focus_callback(
             [this](core::WindowId clicked)
             {
-                static_cast<void>(enqueue(core::Event{core::WindowFocusedEvent{.window = clicked}})
+                static_cast<void>(
+                    enqueue(core::Event{core::WindowFocusedEvent{.window = clicked}})
                 );
-                static_cast<void>(PostMessageW(message_window.native_handle(), WM_NULL, 0, 0));
             }
         );
-        hotkeys.bind_to(message_window.native_handle());
 
+        // Install the low-level keyboard hook on the pump thread. The
+        // hook proc must execute on the thread that called
+        // `SetWindowsHookEx`, and that thread MUST be the one that
+        // pumps messages -- otherwise WH_KEYBOARD_LL callbacks never
+        // fire (Microsoft delivers them inline during
+        // `GetMessage`/`PeekMessage`/`MsgWaitForMultipleObjects`).
+        //
+        // The sink runs synchronously inside the hook proc on this
+        // same thread, so it is safe to call `enqueue` directly --
+        // `enqueue` then posts a `WM_NULL` wake so the pump returns
+        // promptly with the new event.
+        keyboard_hook.emplace(
+            hotkey_table,
+            [this](const ChordMatch& match)
+            {
+                static_cast<void>(enqueue(
+                    core::HotkeyPressedEvent{
+                        .binding = match.binding,
+                        .foreground_window = foreground_window_id(),
+                    }
+                ));
+            }
+        );
+
+        // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer) -- paired with throw-on-zero check below
         shell_message = RegisterWindowMessageW(L"SHELLHOOK");
         if(shell_message == 0)
         {
@@ -1581,7 +2629,7 @@ struct Win32Backend::Impl final
         command_pipe.stop();
         affinity.assert_current();
         {
-            std::scoped_lock callback_lock{win_event_callback_mutex()};
+            const std::scoped_lock callback_lock{win_event_callback_mutex()};
             active_instance().store(nullptr, std::memory_order_release);
         }
     }
@@ -1619,6 +2667,9 @@ std::expected<std::vector<platform::NativeWindowSnapshot>, platform::BackendErro
 
     const auto callback = [](HWND window, LPARAM parameter) -> BOOL
     {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- EnumWindows passes the user
+        // context through `parameter` (LPARAM); recovering the typed pointer is
+        // the documented enumerator-callback contract.
         auto* state = reinterpret_cast<EnumerationContext*>(parameter);
         if(state->backend->is_backend_window(window))
         {
@@ -1644,11 +2695,13 @@ std::expected<std::vector<platform::NativeWindowSnapshot>, platform::BackendErro
         state->seen.insert(native.native_handle());
         auto workspace_hint =
             state->backend->virtual_desktops.workspace_for_window(native.native_handle());
-        state->windows.push_back(platform::NativeWindowSnapshot{
-            .id = *id,
-            .facts = std::move(*facts),
-            .workspace_hint = std::move(workspace_hint),
-        });
+        state->windows.push_back(
+            platform::NativeWindowSnapshot{
+                .id = *id,
+                .facts = std::move(*facts),
+                .workspace_hint = std::move(workspace_hint),
+            }
+        );
         return TRUE;
     };
 
@@ -1691,6 +2744,7 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
     // taskbar toggling becomes a real workflow, we'll add a
     // cached secondary-tray lookup; for now secondary monitors keep
     // using rcWork.
+    // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
     const HWND primary_tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     const bool primary_tray_hidden =
         primary_tray != nullptr && IsWindowVisible(primary_tray) == FALSE;
@@ -1704,6 +2758,9 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
 
     const auto callback = [](HMONITOR monitor, HDC, LPRECT, LPARAM parameter) -> BOOL
     {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- EnumDisplayMonitors passes
+        // the user context through `parameter` (LPARAM); recovering the typed
+        // pointer is the documented enumerator-callback contract.
         auto* state = reinterpret_cast<MonitorContext*>(parameter);
         MONITORINFOEXW info{};
         info.cbSize = sizeof(MONITORINFOEXW);
@@ -1720,11 +2777,13 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
         const RECT effective_work =
             (is_primary && state->primary_tray_hidden) ? info.rcMonitor : info.rcWork;
 
-        state->monitors.push_back(platform::MonitorSnapshot{
-            .id = core::MonitorId{reinterpret_cast<std::uintptr_t>(monitor)},
-            .work_area = rect_from_win32(effective_work),
-            .primary = is_primary,
-        });
+        state->monitors.push_back(
+            platform::MonitorSnapshot{
+                .id = core::MonitorId{reinterpret_cast<std::uintptr_t>(monitor)},
+                .work_area = rect_from_win32(effective_work),
+                .primary = is_primary,
+            }
+        );
         return TRUE;
     };
 
@@ -1741,8 +2800,7 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
 std::expected<std::vector<platform::HotkeyRegistrationResult>, platform::BackendError>
 Win32Backend::register_hotkeys(std::span<const platform::HotkeyBinding> bindings)
 {
-    m_impl->hotkeys.reset();
-    m_impl->next_hotkey_id = 1;
+    m_impl->hotkey_table.reset();
     std::vector<platform::HotkeyRegistrationResult> results;
     results.reserve(bindings.size());
 
@@ -1751,25 +2809,40 @@ Win32Backend::register_hotkeys(std::span<const platform::HotkeyBinding> bindings
         const auto parsed = parse_hotkey(binding.key);
         if(!parsed)
         {
-            results.push_back(platform::HotkeyRegistrationResult{
-                .key = binding.key,
-                .registered = false,
-                .message = "unsupported key syntax",
-            });
+            results.push_back(
+                platform::HotkeyRegistrationResult{
+                    .key = binding.key,
+                    .registered = false,
+                    .message = "unsupported key syntax",
+                }
+            );
             continue;
         }
 
-        auto result = m_impl->hotkeys.register_hotkey(
-            m_impl->next_hotkey_id,
+        const bool inserted = m_impl->hotkey_table.register_chord(
             binding.key,
-            parsed->modifiers | (binding.allow_repeat ? 0U : hotkey_no_repeat),
-            parsed->virtual_key
+            parsed->modifiers,
+            parsed->virtual_key,
+            binding.allow_repeat
         );
-        if(result.registered)
+        if(!inserted)
         {
-            ++m_impl->next_hotkey_id;
+            results.push_back(
+                platform::HotkeyRegistrationResult{
+                    .key = binding.key,
+                    .registered = false,
+                    .message = "chord already bound",
+                }
+            );
+            continue;
         }
-        results.push_back(std::move(result));
+        results.push_back(
+            platform::HotkeyRegistrationResult{
+                .key = binding.key,
+                .registered = true,
+                .message = {},
+            }
+        );
     }
 
     return results;
@@ -1779,43 +2852,89 @@ std::expected<std::vector<core::Event>, platform::BackendError> Win32Backend::po
 {
     if(auto events = m_impl->drain_events(); !events.empty())
     {
+        yucca::platform::focus_trace("pump.drain.early", "n=" + std::to_string(events.size()));
         return events;
     }
 
+    yucca::platform::focus_trace("pump.getmsg.enter");
     MSG message{};
     const BOOL result = GetMessageW(&message, nullptr, 0, 0);
     if(result == -1)
     {
+        yucca::platform::focus_trace("pump.getmsg.exit", "result=-1");
         return std::unexpected{
             make_error(core::ErrorCode::invalid_argument, last_error_message("GetMessage failed"))
         };
     }
     if(result == 0)
     {
+        yucca::platform::focus_trace("pump.getmsg.exit", "result=0_exit");
         return std::vector<core::Event>{core::ExitRequestedEvent{}};
     }
 
+    yucca::platform::focus_trace(
+        "pump.getmsg.exit",
+        "msg=0x" +
+            [](UINT raw)
+            {
+                constexpr const char* hex_digits = "0123456789abcdef";
+                std::string out;
+                out.reserve(8);
+                for(int shift = 28; shift >= 0; shift -= 4)
+                {
+                    out.push_back(hex_digits[(raw >> shift) & 0xF]);
+                }
+                return out;
+            }(message.message)
+    );
     TranslateMessage(&message);
     DispatchMessageW(&message);
-    return m_impl->drain_events();
+    yucca::platform::focus_trace("pump.dispatch.done");
+    auto drained = m_impl->drain_events();
+    if(!drained.empty())
+    {
+        yucca::platform::focus_trace("pump.drain.post", "n=" + std::to_string(drained.size()));
+    }
+    return drained;
 }
 
 std::expected<platform::WorkspaceSyncReport, platform::BackendError> Win32Backend::sync_workspaces(
     std::span<const platform::WorkspaceDesktopSnapshot> workspaces
 )
 {
-    return m_impl->sync_workspace_desktops(workspaces);
+    yucca::platform::focus_trace("bk.sync_workspaces.enter");
+    auto result = m_impl->sync_workspace_desktops(workspaces);
+    yucca::platform::focus_trace("bk.sync_workspaces.exit");
+    return result;
 }
 
 std::expected<std::optional<std::string>, platform::BackendError> Win32Backend::
     current_native_workspace(std::span<const platform::WorkspaceDesktopSnapshot> workspaces)
 {
-    return m_impl->virtual_desktops.ensure_and_resolve_current_workspace(workspaces);
+    yucca::platform::focus_trace("bk.current_native_workspace.enter");
+    auto result = m_impl->virtual_desktops.ensure_and_resolve_current_workspace(workspaces);
+    yucca::platform::focus_trace("bk.current_native_workspace.exit");
+    return result;
 }
 
 std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Win32Backend::
     apply_layout(std::span<const core::Placement> placements, platform::LayoutApplyOptions options)
 {
+    yucca::platform::focus_trace("bk.apply_layout.enter", "n=" + std::to_string(placements.size()));
+    struct ApplyExitTrace
+    {
+        ApplyExitTrace() = default;
+        ApplyExitTrace(const ApplyExitTrace&) = delete;
+        ApplyExitTrace(ApplyExitTrace&&) = delete;
+        ApplyExitTrace& operator=(const ApplyExitTrace&) = delete;
+        ApplyExitTrace& operator=(ApplyExitTrace&&) = delete;
+        ~ApplyExitTrace()
+        {
+            yucca::platform::focus_trace("bk.apply_layout.exit");
+        }
+    };
+    const ApplyExitTrace apply_exit_trace;
+
     // Push the requested focus-border color to the overlay BEFORE
     // computing placements so the overlay paints with the right color
     // on the very first apply after a config reload. `set_color` is a
@@ -1910,6 +3029,10 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             // after, the SetWindowPos target would be off by the
             // title-bar height (we'd subtract the original chrome
             // insets that no longer exist).
+            yucca::platform::focus_trace(
+                "bk.apply_layout.prepare",
+                "id=" + std::to_string(placement.window.value())
+            );
             static_cast<void>(m_impl->enforce_chrome(
                 window->native_handle(),
                 placement.window,
@@ -1918,6 +3041,10 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             ));
             const auto prepared =
                 window->prepare_visible_placement(placement.rectangle, placement.focused);
+            yucca::platform::focus_trace(
+                "bk.apply_layout.prepare_done",
+                "id=" + std::to_string(placement.window.value())
+            );
             if(!prepared.prepared)
             {
                 results[index] = platform::PlacementResult{
@@ -1927,12 +3054,14 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
                 };
                 continue;
             }
-            deferred.push_back(DeferredPlacement{
-                .index = index,
-                .placement = placement,
-                .window = *window,
-                .target = prepared.target,
-            });
+            deferred.push_back(
+                DeferredPlacement{
+                    .index = index,
+                    .placement = placement,
+                    .window = *window,
+                    .target = prepared.target,
+                }
+            );
             continue;
         }
 
@@ -1975,11 +3104,16 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
         // do NOT re-hide -- the user has already seen the window by
         // then, and adding more flicker per retry would be worse than
         // letting subsequent attempts SetWindowPos in place.
+        //
+        // `ShowWindowAsync` (not `ShowWindow`) keeps the pump thread
+        // off the target proc's WM_SHOWWINDOW handler -- a hung
+        // foreign window would otherwise block this loop while we're
+        // mid-batch.
         for(const auto& item : deferred)
         {
             if(m_impl->note_first_placement(item.placement.window))
             {
-                static_cast<void>(ShowWindow(item.window.native_handle(), SW_HIDE));
+                static_cast<void>(ShowWindowAsync(item.window.native_handle(), SW_HIDE));
             }
         }
 
@@ -2014,13 +3148,28 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
         }
     }
 
+    if(deferred_positions != nullptr)
+    {
+        yucca::platform::focus_trace(
+            "bk.apply_layout.enddwp_call",
+            "n=" + std::to_string(deferred.size())
+        );
+    }
     if(deferred_positions != nullptr && EndDeferWindowPos(deferred_positions) == FALSE)
     {
         deferred_error = last_error_message("EndDeferWindowPos failed");
     }
+    yucca::platform::focus_trace(
+        "bk.apply_layout.enddwp_done",
+        "n=" + std::to_string(deferred.size())
+    );
 
     for(const auto& item : deferred)
     {
+        yucca::platform::focus_trace(
+            "bk.apply_layout.show_after",
+            "id=" + std::to_string(item.placement.window.value())
+        );
         PlacementAttempt attempt{
             .applied = false,
             .message = deferred_error,
@@ -2059,6 +3208,55 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             .applied = attempt.applied,
             .message = attempt.message,
         };
+    }
+
+    // Re-prime Chromium browser top-levels previously observed
+    // covering their monitor. The DeferWindowPos path above uses
+    // SWP_NOSENDCHANGING + SWP_ASYNCWINDOWPOS, which keeps the HWND
+    // bounds correct but skips the WM_WINDOWPOSCHANGING that arms
+    // Chromium's `sent_window_size_changing_` flag. Without that
+    // arming Chromium leaves its renderer compositor surface at
+    // whatever size it last computed -- typically monitor bounds,
+    // from the most recent `background_fullscreen_hack_` arming on
+    // `WM_KILLFOCUS`. The HWND clipping then leaves the user with a
+    // monitor-anchored slice of the video on workspace return.
+    // Resync forces a synchronous SetWindowPos that delivers the
+    // tile size into the renderer surface. Snapshot under the
+    // placement lock to read the observed set + record the dedupe
+    // timestamp, release the lock before calling Win32, then iterate
+    // the captured pairs.
+    std::vector<std::pair<HWND, RECT>> chromium_resync_targets;
+    try
+    {
+        const std::scoped_lock lock{m_impl->placement_mutex};
+        const auto now = std::chrono::steady_clock::now();
+        for(const auto& item : deferred)
+        {
+            const auto id = item.placement.window.value();
+            if(!m_impl->chromium_external_fullscreen_observed.contains(id))
+            {
+                continue;
+            }
+            // Mark dedupe even though we have nothing here that
+            // would short-circuit -- this lets the
+            // EVENT_SYSTEM_FOREGROUND hook that lands a few ms
+            // later (when the new focused window pulls foreground)
+            // coalesce against the resync we just performed.
+            m_impl->chromium_compositor_resync_dedupe[id] = now;
+            chromium_resync_targets.emplace_back(item.window.native_handle(), item.target);
+        }
+    }
+    catch(...)
+    {
+        chromium_resync_targets.clear();
+    }
+    for(const auto& [hwnd, target] : chromium_resync_targets)
+    {
+        if(hwnd == nullptr || IsWindow(hwnd) == FALSE || IsIconic(hwnd) != FALSE)
+        {
+            continue;
+        }
+        static_cast<void>(m_impl->force_chromium_compositor_resync(hwnd, target));
     }
 
     if(focused_rectangle)
@@ -2121,15 +3319,44 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
 std::expected<void, platform::BackendError> Win32Backend::focus_window(core::WindowId window)
 {
+    yucca::platform::focus_trace("bk.focus_window.enter", "id=" + std::to_string(window.value()));
     const auto native = m_impl->windows.resolve(window);
     if(!native)
     {
+        yucca::platform::focus_trace("bk.focus_window.exit", "result=unknown_window");
         return std::unexpected{
             make_error(core::ErrorCode::unknown_window, "native window no longer exists")
         };
     }
 
-    return native->focus();
+    // Capture the currently-foreground managed window id BEFORE
+    // `native->focus()` issues `SetForegroundWindow`. The OS
+    // synchronously dispatches `WM_KILLFOCUS` to that window, and
+    // for a Chromium browser top-level that is HTML5-fullscreen on
+    // some page Chromium responds by arming
+    // `HWNDMessageHandler::background_fullscreen_hack_` -- which
+    // commits the renderer compositor surface to monitor bounds
+    // even though we leave the HWND at tile bounds. The HWND clip
+    // then lets the user see only a monitor-anchored slice of the
+    // video. Re-priming Chromium's `sent_window_size_changing_`
+    // gate via `maybe_resync_chromium_compositor` AFTER the focus
+    // change re-pushes the tile size into the renderer and the
+    // surface re-laid-out at the correct bounds, matching what the
+    // user already sees once they focus the window back.
+    // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+    const HWND previous_fg = GetForegroundWindow();
+    const auto previous_id = m_impl->id_for_window(previous_fg);
+
+    auto result = native->focus();
+    yucca::platform::focus_trace("bk.focus_window.exit", result ? "ok=1" : "ok=0");
+    if(result && previous_id && previous_id->value() != window.value())
+    {
+        static_cast<void>(m_impl->maybe_resync_chromium_compositor(
+            previous_id->value(),
+            std::chrono::milliseconds{100}
+        ));
+    }
+    return result;
 }
 
 std::expected<void, platform::BackendError> Win32Backend::kill_window(core::WindowId window)
@@ -2189,7 +3416,7 @@ std::expected<void, platform::BackendError> Win32Backend::run_process(std::strin
             last_error_message("CreateProcess and ShellExecuteEx failed")
         )};
     }
-    [[maybe_unused]] KernelHandle shell_process{shell.hProcess};
+    [[maybe_unused]] const KernelHandle shell_process{shell.hProcess};
     return {};
 }
 
