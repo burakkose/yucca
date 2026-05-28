@@ -67,7 +67,8 @@ bool command_is_initial_startup(const core::Command& command)
 namespace
 {
 
-[[nodiscard]] std::optional<std::string_view> workspace_name_for(const core::Command& command
+[[nodiscard]] std::optional<std::string_view> workspace_name_for(
+    const core::Command& command
 ) noexcept
 {
     if(const auto* workspace = std::get_if<core::WorkspaceCommand>(&command);
@@ -156,20 +157,17 @@ std::vector<std::string> configured_workspace_names(const config::Config& config
 
 std::optional<std::string_view> initial_workspace_name(const config::Config& config) noexcept
 {
-    const auto match = std::ranges::find_if(
-        config.bindings,
-        [](const config::KeyBinding& binding)
-        {
-            const auto* workspace = std::get_if<core::WorkspaceCommand>(&binding.command);
-            return workspace != nullptr && workspace->selector == core::WorkspaceSelector::named
-                && !workspace->name.empty();
-        }
-    );
-    if(match == config.bindings.end())
+    for(const auto& binding : config.bindings)
     {
-        return std::nullopt;
+        const auto* workspace = std::get_if<core::WorkspaceCommand>(&binding.command);
+        if(workspace == nullptr || workspace->selector != core::WorkspaceSelector::named
+           || workspace->name.empty())
+        {
+            continue;
+        }
+        return workspace->name;
     }
-    return std::get<core::WorkspaceCommand>(match->command).name;
+    return std::nullopt;
 }
 
 WindowInsertionPlan insertion_plan_for(
@@ -216,10 +214,12 @@ std::vector<platform::HotkeyBinding> unique_hotkey_bindings(
         );
         if(!duplicate)
         {
-            hotkeys.push_back(platform::HotkeyBinding{
-                .key = binding.key,
-                .allow_repeat = false,
-            });
+            hotkeys.push_back(
+                platform::HotkeyBinding{
+                    .key = binding.key,
+                    .allow_repeat = false,
+                }
+            );
         }
     }
     return hotkeys;

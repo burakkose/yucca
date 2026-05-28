@@ -55,8 +55,13 @@ void WindowManagerController<Backend>::focus_active_window()
     const auto focus = m_layout.focused_window();
     if(!focus)
     {
+        platform::focus_trace("ctrl.focus_active", "skip=no_focus");
         return;
     }
+    platform::focus_trace(
+        "ctrl.focus_active",
+        "call_backend window=" + std::to_string(focus->value())
+    );
     if(auto focused = m_backend.focus_window(*focus); !focused)
     {
         note("focus failed: " + focused.error().message);

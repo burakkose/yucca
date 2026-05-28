@@ -26,11 +26,13 @@ std::vector<platform::WorkspaceDesktopSnapshot> WindowManagerController<
                 return window.id;
             }
         );
-        workspace_desktops.push_back(platform::WorkspaceDesktopSnapshot{
-            .name = workspace.name,
-            .windows = std::move(windows),
-            .active = workspace.name == active_workspace,
-        });
+        workspace_desktops.push_back(
+            platform::WorkspaceDesktopSnapshot{
+                .name = workspace.name,
+                .windows = std::move(windows),
+                .active = workspace.name == active_workspace,
+            }
+        );
     }
     return workspace_desktops;
 }
@@ -126,7 +128,8 @@ std::optional<std::string_view> WindowManagerController<Backend>::workspace_name
 }
 
 template<platform::BackendLike Backend>
-bool WindowManagerController<Backend>::window_is_in_active_workspace(core::WindowId window
+bool WindowManagerController<Backend>::window_is_in_active_workspace(
+    core::WindowId window
 ) const noexcept
 {
     const auto workspace = workspace_name_for_window(window);
@@ -164,10 +167,12 @@ void WindowManagerController<Backend>::adopt_current_native_workspace()
     {
         return;
     }
-    auto effects = m_layout.apply_command(core::WorkspaceCommand{
-        .selector = core::WorkspaceSelector::named,
-        .name = std::string{name},
-    });
+    auto effects = m_layout.apply_command(
+        core::WorkspaceCommand{
+            .selector = core::WorkspaceSelector::named,
+            .name = std::string{name},
+        }
+    );
     if(!effects)
     {
         note(

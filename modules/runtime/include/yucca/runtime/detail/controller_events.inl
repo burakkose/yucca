@@ -50,28 +50,62 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowFocusedEvent& focused) -> Result
             {
+                platform::focus_trace(
+                    "ctrl.focus_event",
+                    "window=" + std::to_string(focused.window.value())
+                        + (focused.foreground_already_changed ? " os_synced=1" : " os_synced=0")
+                );
                 if(!window_is_in_active_workspace(focused.window))
                 {
+                    platform::focus_trace("ctrl.focus_event", "skip=cross_workspace");
                     remember_cross_workspace_focus(focused.window);
+                    return {};
+                }
+                // Foreground-echo guard: if the layout already
+                // considers this window focused on the active
+                // workspace, no model update is necessary and -- for
+                // the tab-strip path -- re-issuing
+                // `backend.focus_window` would call
+                // `SetForegroundWindow` on the same tree, which can
+                // synthesize another `EVENT_SYSTEM_FOREGROUND` on a
+                // child HWND and feed back into this handler. Drop the
+                // redundant event so the loop cannot start.
+                if(m_layout.focused_window() == focused.window)
+                {
+                    platform::focus_trace("ctrl.focus_event", "skip=already_focused");
                     return {};
                 }
                 if(!m_layout.focus_window(focused.window))
                 {
+                    platform::focus_trace("ctrl.focus_event", "skip=layout_rejected");
                     return {};
                 }
                 auto applied = apply_current_layout();
                 if(!applied)
                 {
+                    platform::focus_trace("ctrl.focus_event", "skip=apply_failed");
                     return applied;
                 }
-                // Most WindowFocusedEvents come from the foreground
-                // WinEvent hook, where the OS has already moved the
-                // foreground to `focused.window` and this call is a
-                // no-op. The tab-strip click path also enqueues this
-                // event but keeps the overlay non-activating, so
-                // foreground hasn't moved yet -- pushing focus_window
-                // here surfaces the now-visible tab without changing
-                // semantics for the hook-driven path.
+                // The hook-driven path (`EVENT_SYSTEM_FOREGROUND`)
+                // fires only AFTER the OS has already moved foreground
+                // to `focused.window`, so re-issuing
+                // `backend.focus_window` is at best a no-op and at
+                // worst the seed of the focus storm: our own
+                // `SetForegroundWindow` re-fires the hook, which
+                // re-enqueues a `WindowFocusedEvent`, indefinitely.
+                // The tab-strip click path keeps the overlay
+                // non-activating, so foreground hasn't moved yet --
+                // pushing focus_window there surfaces the now-visible
+                // tab.
+                if(focused.foreground_already_changed)
+                {
+                    platform::focus_trace("ctrl.focus_event", "skip=os_already_focused");
+                    return {};
+                }
+                platform::focus_trace(
+                    "ctrl.focus_event",
+                    "call_backend_focus window=" + std::to_string(focused.window.value())
+                );
                 static_cast<void>(m_backend.focus_window(focused.window));
                 return {};
             },
@@ -119,6 +153,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowMaximizedChangedEvent& maximized) -> Result
             {
+                platform::focus_trace(
+                    "ctrl.max_changed",
+                    "id=" + std::to_string(maximized.window.value())
+                        + " max=" + (maximized.maximized ? "1" : "0")
+                );
                 // OS maximize signals (chrome button, SC_MAXIMIZE,
                 // Win+Up) all funnel through IsZoomed and arrive
                 // here; we map them to a workspace-fullscreen toggle
@@ -141,14 +180,43 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WorkspaceActivatedEvent& workspace) -> Result
             {
-                if(workspace.name.empty() || m_layout.active_workspace() == workspace.name)
+                if(workspace.name.empty())
                 {
+                    platform::focus_trace("ctrl.ws_activated.skip_empty");
                     return {};
                 }
-                auto effects = m_layout.apply_command(core::WorkspaceCommand{
-                    .selector = core::WorkspaceSelector::named,
-                    .name = workspace.name,
-                });
+                if(m_layout.active_workspace() == workspace.name)
+                {
+                    // Engine already considers this workspace active.
+                    // This happens when the native virtual desktop is
+                    // re-activated without an intervening switch the
+                    // engine observed (fast away-and-back from Windows
+                    // VD hotkeys, or polling that coalesced a pair of
+                    // transitions). The engine has nothing to update,
+                    // but native HWND state may have drifted while a
+                    // window was on a hidden desktop -- e.g., Chromium
+                    // browsers in HTML5 fullscreen keep re-asserting
+                    // monitor cover in the background. Force a backend
+                    // re-validation so any drifted window is snapped
+                    // back to its tile rect before the user sees the
+                    // workspace return.
+                    platform::focus_trace(
+                        "ctrl.ws_activated.same_name_force_apply",
+                        "ws=" + workspace.name
+                    );
+                    apply_pending_focus_for_active_workspace();
+                    return apply_current_layout(true);
+                }
+                platform::focus_trace(
+                    "ctrl.ws_activated.switch",
+                    "from=" + std::string{m_layout.active_workspace()} + " to=" + workspace.name
+                );
+                auto effects = m_layout.apply_command(
+                    core::WorkspaceCommand{
+                        .selector = core::WorkspaceSelector::named,
+                        .name = workspace.name,
+                    }
+                );
                 if(!effects)
                 {
                     return std::unexpected{
@@ -156,10 +224,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     };
                 }
                 apply_pending_focus_for_active_workspace();
-                return apply_current_layout();
+                return apply_current_layout(true);
             },
             [&](const core::HotkeyPressedEvent& hotkey) -> Result
             {
+                platform::focus_trace("ctrl.hotkey", hotkey.binding);
                 sync_foreground_focus(hotkey.foreground_window);
                 const auto command =
                     detail::command_for_binding(m_config.bindings, m_current_mode, hotkey.binding);

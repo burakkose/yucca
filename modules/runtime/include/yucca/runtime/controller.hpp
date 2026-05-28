@@ -4,6 +4,7 @@
 #include "yucca/core/event.hpp"
 #include "yucca/core/layout.hpp"
 #include "yucca/platform/backend.hpp"
+#include "yucca/platform/focus_trace.hpp"
 
 #include <filesystem>
 #include <iosfwd>
@@ -97,14 +98,15 @@ private:
         bool sync_workspaces
     );
 
-    [[nodiscard]] std::vector<platform::WorkspaceDesktopSnapshot> workspace_desktop_snapshot(
-    ) const;
+    [[nodiscard]] std::vector<platform::WorkspaceDesktopSnapshot>
+    workspace_desktop_snapshot() const;
 
     [[nodiscard]] bool workspace_desktop_snapshot_changed(
         std::span<const platform::WorkspaceDesktopSnapshot> snapshot
     ) const;
 
-    [[nodiscard]] std::optional<std::string_view> workspace_name_for_window(core::WindowId window
+    [[nodiscard]] std::optional<std::string_view> workspace_name_for_window(
+        core::WindowId window
     ) const noexcept;
 
     [[nodiscard]] bool window_is_in_active_workspace(core::WindowId window) const noexcept;
@@ -297,6 +299,21 @@ private:
         std::string process_name;
     };
     WindowIdMap<CachedWindowFacts> m_last_window_facts;
+    /// Latches `true` the first time `reconcile_windows()` runs to
+    /// completion. The first reconcile passes
+    /// `ClassificationOptions{ defer_minimized_as_pending = false }`
+    /// so any pre-existing manageable window the user had minimized
+    /// before the daemon started is admitted to the engine and
+    /// un-minimized into a tile on the first pass instead of being
+    /// deferred to `pending` forever. Subsequent reconciles use the
+    /// default policy, where an iconic window is treated as
+    /// metadata-not-stable and deferred -- this keeps the steady
+    /// state correct (minimize gestures during normal operation
+    /// still flow through `WindowMinimizedChangedEvent`). The flag
+    /// is intentionally only set on success: if the first reconcile
+    /// errors out before the end, the next attempt repeats the
+    /// startup pass.
+    bool m_first_reconcile_done{false};
 };
 
 } // namespace yucca::runtime

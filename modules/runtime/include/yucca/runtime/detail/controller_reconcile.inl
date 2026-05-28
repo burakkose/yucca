@@ -223,7 +223,15 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
             continue;
         }
 
-        const auto decision = core::classify_window(snapshot.facts);
+        const core::ClassificationOptions classification_options{
+            // First reconcile after daemon start admits manageable
+            // windows even if currently minimized -- the engine's
+            // own state starts non-minimized for them and the
+            // backend's visible-placement path un-minimizes the HWND
+            // when it lands the tile.
+            .defer_minimized_as_pending = m_first_reconcile_done,
+        };
+        const auto decision = core::classify_window(snapshot.facts, classification_options);
         const bool managed = decision.disposition == core::WindowDisposition::managed_tiled
                           || decision.disposition == core::WindowDisposition::managed_floating;
 
@@ -315,8 +323,10 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
         {
             workspace_name = *plan.workspace_name;
         }
-        else if(const auto intended = m_intended_workspace_for_window.find(snapshot.id);
-                intended != m_intended_workspace_for_window.end() && !intended->second.empty())
+        else if(
+            const auto intended = m_intended_workspace_for_window.find(snapshot.id);
+            intended != m_intended_workspace_for_window.end() && !intended->second.empty()
+        )
         {
             workspace_name = intended->second;
         }
@@ -444,6 +454,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
     // and are handled there, so this counter is purely a safety net
     // for catalog inconsistencies (which should be rare).
     constexpr int reconcile_missing_threshold = 10;
+    int removed_due_to_missing_threshold = 0;
     for(const auto window : currently_managed)
     {
         if(discovered.contains(window.value()))
@@ -462,10 +473,31 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
             m_layout.remove_window(window);
             clear_pending_focus(window);
             m_consecutive_missing_reconciles.erase(entry.first);
+            removed_due_to_missing_threshold += 1;
         }
     }
 
-    m_workspace_sync_dirty = true;
+    // Only mark workspace sync dirty when this reconcile actually changed
+    // the model. A bare reconcile triggered by EVENT_OBJECT_CREATE for a
+    // tooltip / popup / IME / browser child window will see managed_count
+    // == 0 and no removals, and there's no point round-tripping through
+    // the Virtual Desktop COM API just to confirm what we already know.
+    // The Win32 backend may still fire one reconcile per second of churn
+    // even after coalescing, so this idempotence guard is the second line
+    // of defense after EventQueue's coalesce-on-push.
+    const bool model_changed = managed_count > 0 || !auto_forgotten_leftovers.empty()
+                            || !auto_forgotten_via_kill_ignored.empty()
+                            || removed_due_to_missing_threshold > 0;
+    if(model_changed)
+    {
+        m_workspace_sync_dirty = true;
+    }
+    // Latch after the snapshot loop has fully run so subsequent
+    // reconciles use the default (defer minimized as pending) policy.
+    // Done before `apply_current_layout` so an apply-layout failure on
+    // the very first reconcile does not cause us to retry the
+    // "un-minimize everything" pass on every tick after.
+    m_first_reconcile_done = true;
     return apply_current_layout();
 }
 } // namespace yucca::runtime

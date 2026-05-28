@@ -9,6 +9,7 @@
 #include <ios>
 #include <iterator>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <string>
@@ -249,12 +250,14 @@ bindsym $mod+Shift+r mode "resize"
 
 std::vector<std::filesystem::path> default_config_paths()
 {
-    return default_config_paths(ConfigEnvironment{
-        .app_data = environment_path("APPDATA"),
-        .user_profile = environment_path("USERPROFILE"),
-        .xdg_config_home = environment_path("XDG_CONFIG_HOME"),
-        .home = environment_path("HOME"),
-    });
+    return default_config_paths(
+        ConfigEnvironment{
+            .app_data = environment_path("APPDATA"),
+            .user_profile = environment_path("USERPROFILE"),
+            .xdg_config_home = environment_path("XDG_CONFIG_HOME"),
+            .home = environment_path("HOME"),
+        }
+    );
 }
 
 std::vector<std::filesystem::path> default_config_paths(const ConfigEnvironment& environment)
