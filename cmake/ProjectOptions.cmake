@@ -27,16 +27,57 @@ endfunction()
 
 function(yucca_configure_global_options)
     if(YUCCA_ENABLE_CLANG_TIDY)
-        find_program(yucca_clang_tidy_program NAMES clang-tidy)
-        if(yucca_clang_tidy_program)
-            set(
-                CMAKE_CXX_CLANG_TIDY
-                "${yucca_clang_tidy_program};--quiet"
-                PARENT_SCOPE
+        # Pin to MAJOR >= 22 -- different clang-tidy majors ship different
+        # check sets, so a v19-clean tree can flag fresh violations under
+        # v22 (and vice versa). CI uses LLVM 22 on both jobs (apt.llvm.org
+        # on Linux, LLVM-MinGW UCRT on Windows); local contributors install
+        # the same. Bump YUCCA_CLANG_TIDY_REQUIRED_MAJOR (in lockstep with
+        # ClangFormat.cmake) to roll the floor forward; that requires
+        # auditing any new lints surfaced by the newer version.
+        set(YUCCA_CLANG_TIDY_REQUIRED_MAJOR 22)
+        find_program(
+            yucca_clang_tidy_program
+            NAMES clang-tidy-${YUCCA_CLANG_TIDY_REQUIRED_MAJOR} clang-tidy
+        )
+        if(NOT yucca_clang_tidy_program)
+            message(
+                FATAL_ERROR
+                "YUCCA_ENABLE_CLANG_TIDY is ON but clang-tidy was not found. "
+                "Install clang-tidy-${YUCCA_CLANG_TIDY_REQUIRED_MAJOR} or newer "
+                "(`pip install clang-tidy==${YUCCA_CLANG_TIDY_REQUIRED_MAJOR}.1.0.1` "
+                "works cross-platform)."
             )
-        else()
-            message(WARNING "YUCCA_ENABLE_CLANG_TIDY is ON but clang-tidy was not found")
         endif()
+        execute_process(
+            COMMAND "${yucca_clang_tidy_program}" --version
+            OUTPUT_VARIABLE _yucca_clang_tidy_version_output
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+        if(NOT _yucca_clang_tidy_version_output MATCHES "version ([0-9]+)")
+            message(
+                FATAL_ERROR
+                "Could not parse clang-tidy version from "
+                "'${_yucca_clang_tidy_version_output}'"
+            )
+        endif()
+        set(_yucca_clang_tidy_major "${CMAKE_MATCH_1}")
+        if(_yucca_clang_tidy_major LESS YUCCA_CLANG_TIDY_REQUIRED_MAJOR)
+            message(
+                FATAL_ERROR
+                "clang-tidy too old: required >= "
+                "${YUCCA_CLANG_TIDY_REQUIRED_MAJOR}, found ${_yucca_clang_tidy_major} "
+                "at ${yucca_clang_tidy_program}. Different majors ship different "
+                "check sets; install clang-tidy-${YUCCA_CLANG_TIDY_REQUIRED_MAJOR} "
+                "(`pip install clang-tidy==${YUCCA_CLANG_TIDY_REQUIRED_MAJOR}.1.0.1`) "
+                "and pass `-Dyucca_clang_tidy_program=/path/to/it` if it isn't "
+                "first on PATH."
+            )
+        endif()
+        set(
+            CMAKE_CXX_CLANG_TIDY
+            "${yucca_clang_tidy_program};--quiet"
+            PARENT_SCOPE
+        )
     endif()
 
     if(YUCCA_ENABLE_COVERAGE)

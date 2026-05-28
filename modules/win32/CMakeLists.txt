@@ -7,6 +7,7 @@ yucca_add_module(
         src/focus_overlay.cpp
         src/geometry.cpp
         src/hotkey.cpp
+        src/keyboard_hook.cpp
         src/native_window.cpp
         src/string_utils.cpp
         src/tab_bar_overlay.cpp

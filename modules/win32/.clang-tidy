@@ -1,0 +1,28 @@
+# Win32-module overrides on top of the repo-wide .clang-tidy.
+#
+# misc-include-cleaner.IgnoreHeaders: <windows.h> is an umbrella that
+# transitively pulls in dozens of SDK sub-headers (minwindef.h,
+# winuser.h, wtypes.h, synchapi.h, ...). Letting clang-tidy demand
+# explicit includes for every internal header would create a brittle
+# include tower that breaks whenever the SDK reshuffles internals,
+# and several of those sub-headers are not designed to be included
+# on their own.
+#
+# Our own headers use the `.hpp` extension; the C++ standard library
+# is consumed via `<cstdint>`-style names. C-style `.h` headers
+# therefore appear only as Win32 SDK headers, so a `.+\.h$` regex
+# scopes the suppression precisely to the Win32 surface without
+# silencing missing-include diagnostics for our own code or for the
+# C++ standard library. The check still runs -- it just trusts
+# `<windows.h>` and its family as a single umbrella include, so for
+# example forgetting to add `#include <ranges>` in a win32 file is
+# still flagged.
+#
+# All other checks (misc-misplaced-const on HWND/HMONITOR locals,
+# performance-no-int-to-ptr at WPARAM/LPARAM casts) are suppressed
+# inline with per-site `// NOLINT` comments so each suppression
+# carries its own justification and any new occurrence gets caught.
+InheritParentConfig: true
+CheckOptions:
+  - key: misc-include-cleaner.IgnoreHeaders
+    value: '.+\.h$'
