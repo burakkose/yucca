@@ -830,9 +830,11 @@ private:
         for(UINT index = 0; index < count; ++index)
         {
             IVirtualDesktop* desktop = nullptr;
-            if(SUCCEEDED(object_array
-                             ->GetAt(index, iid_virtual_desktop, reinterpret_cast<void**>(&desktop))
-               )
+            if(SUCCEEDED(object_array->GetAt(
+                   index,
+                   iid_virtual_desktop,
+                   reinterpret_cast<void**>(&desktop)
+               ))
                && desktop != nullptr)
             {
                 desktops.push_back(ComPtr<IVirtualDesktop>::adopt(desktop));

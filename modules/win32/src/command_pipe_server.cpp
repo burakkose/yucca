@@ -2,6 +2,7 @@
 
 #include "yucca/core/command.hpp"
 #include "yucca/core/event.hpp"
+#include "yucca/platform/focus_trace.hpp"
 
 #include <array>
 #include <cstdint>
@@ -318,10 +319,16 @@ enum class ServeResult : std::uint8_t
         }
         else
         {
-            if(queue.try_push(core::CommandReceivedEvent{
-                   .command = *std::move(command),
-               }))
+            if(queue.try_push(
+                   core::CommandReceivedEvent{
+                       .command = *std::move(command),
+                   }
+               ))
             {
+                yucca::platform::focus_trace(
+                    "pipe.enqueue",
+                    std::string{"text=\""} + std::string{command_text} + "\""
+                );
                 static_cast<void>(PostMessageW(wake_window, WM_NULL, 0, 0));
                 response = std::string{ipc::ok_response};
             }
@@ -386,7 +393,8 @@ void CommandPipeServer::start(HWND wake_window, EventQueue& queue)
 
     m_stop_event = std::move(*stop_event);
     m_thread = std::jthread{
-        [this, wake_window, &queue, pipe = std::move(*pipe)](const std::stop_token& stop_token
+        [this, wake_window, &queue, pipe = std::move(*pipe)](
+            const std::stop_token& stop_token
         ) mutable
         {
             run_server_loop(stop_token, wake_window, queue, std::move(pipe), m_stop_event.get());

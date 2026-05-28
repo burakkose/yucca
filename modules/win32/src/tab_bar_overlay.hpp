@@ -110,8 +110,8 @@ private:
     core::Color m_focus_color{.red = 255, .green = 0, .blue = 0};
     core::Color m_idle_color{.red = 64, .green = 64, .blue = 64};
     core::Placement::TabBarInfo m_info{};
-    std::vector<HWND> m_tab_windows{};
-    FocusCallback m_focus_callback{};
+    std::vector<HWND> m_tab_windows;
+    FocusCallback m_focus_callback;
     mutable HFONT m_title_font{};
     bool m_has_info{false};
 };

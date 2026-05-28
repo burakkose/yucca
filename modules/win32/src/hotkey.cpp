@@ -1,17 +1,11 @@
 #include "hotkey.hpp"
 
-#include "yucca/platform/backend.hpp"
-
 #include <cstddef>
 #include <cwctype>
-#include <mutex>
 #include <optional>
-#include <string>
 #include <string_view>
-#include <utility>
 
 #include "string_utils.hpp"
-#include <imm.h>
 #include <minwindef.h>
 #include <windef.h>
 #include <windows.h>
@@ -155,75 +149,6 @@ std::optional<ParsedHotkey> parse_hotkey(std::string_view key)
         return std::nullopt;
     }
     return parsed;
-}
-
-void HotkeyRegistry::bind_to(HWND window) noexcept
-{
-    m_affinity.assert_current();
-    m_window = window;
-}
-
-platform::HotkeyRegistrationResult HotkeyRegistry::register_hotkey(
-    int id,
-    std::string_view key,
-    UINT modifiers,
-    UINT virtual_key
-)
-{
-    m_affinity.assert_current();
-    if(m_window == nullptr)
-    {
-        return platform::HotkeyRegistrationResult{
-            .key = std::string{key},
-            .registered = false,
-            .message = "hotkey registry is not bound to a message window",
-        };
-    }
-    if(RegisterHotKey(m_window, id, modifiers, virtual_key) == FALSE)
-    {
-        return platform::HotkeyRegistrationResult{
-            .key = std::string{key},
-            .registered = false,
-            .message = last_error_message("RegisterHotKey failed"),
-        };
-    }
-
-    auto result_key = std::string{key};
-    {
-        const std::scoped_lock lock{m_mutex};
-        m_hotkeys.emplace(id, result_key);
-    }
-    return platform::HotkeyRegistrationResult{
-        .key = std::move(result_key),
-        .registered = true,
-        .message = {},
-    };
-}
-
-std::optional<std::string> HotkeyRegistry::key_for(int id) const
-{
-    const std::scoped_lock lock{m_mutex};
-    const auto hotkey = m_hotkeys.find(id);
-    if(hotkey == m_hotkeys.end())
-    {
-        return std::nullopt;
-    }
-    return hotkey->second;
-}
-
-void HotkeyRegistry::reset() noexcept
-{
-    m_affinity.assert_current();
-    const std::scoped_lock lock{m_mutex};
-    if(m_window != nullptr)
-    {
-        for(const auto& [id, key] : m_hotkeys)
-        {
-            static_cast<void>(key);
-            static_cast<void>(UnregisterHotKey(m_window, id));
-        }
-    }
-    m_hotkeys.clear();
 }
 
 } // namespace yucca::win32::detail

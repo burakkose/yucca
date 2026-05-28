@@ -21,11 +21,12 @@
 #include "yucca/core/error.hpp"
 #include "yucca/core/types.hpp"
 #include "yucca/platform/backend.hpp"
+#include "yucca/platform/focus_trace.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <expected>
 #include <mutex>
 #include <optional>
@@ -49,8 +50,29 @@ namespace yucca::win32::detail
 /// `NativeWindow` and the batched DeferWindowPos path inside
 /// `Win32Backend::apply_layout`. Live in the header so both call sites
 /// stay in lockstep.
+///
+/// `SWP_ASYNCWINDOWPOS` is load-bearing for daemon stability. Without
+/// it, `SetWindowPos` (and `EndDeferWindowPos`, which fans out one
+/// `SetWindowPos`-equivalent per batched entry) synchronously sends
+/// `WM_WINDOWPOSCHANGED` (and other related messages) to the target
+/// window's thread via cross-process `SendMessage`. If ANY targeted
+/// window's message proc is hung -- a frozen background tab, an
+/// app waiting on a child process, a modal dialog mid-paint -- our
+/// pump thread blocks until the system's `SendMessage` timeout fires.
+/// During that block, no enqueued runtime event, no LL keyboard
+/// hook callback, and no `WM_NULL` we post to wake ourselves can be
+/// observed. The user
+/// experiences "yucca froze, then woke up 30 seconds later and
+/// processed a flood of stale events". With `SWP_ASYNCWINDOWPOS`,
+/// Windows POSTs the position change to the target thread and
+/// returns immediately, so a hung target cannot stall our pump.
+/// The trade-off: callers that read the window rect immediately
+/// after `SetWindowPos` may observe the OLD rect (the post hasn't
+/// completed yet). The focus-border overlay is the only such caller
+/// in this codebase; a one-frame border lag is preferable to a
+/// 30-second daemon lock-up.
 inline constexpr UINT layout_window_position_flags =
-    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSENDCHANGING;
+    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
 
 struct WindowFingerprint final
 {
@@ -267,19 +289,24 @@ public:
                 };
             }
         }
-        else if(placement_read
-                && (placement.showCmd == SW_SHOWMINIMIZED || placement.showCmd == SW_MINIMIZE
-                    || placement.showCmd == SW_SHOWMINNOACTIVE))
+        else if(
+            placement_read
+            && (placement.showCmd == SW_SHOWMINIMIZED || placement.showCmd == SW_MINIMIZE
+                || placement.showCmd == SW_SHOWMINNOACTIVE)
+        )
         {
             // Iconic windows must be restored before SetWindowPos can
-            // reposition them. Keep the original async restore for the
-            // minimized branch: minimize is user-initiated and the user
-            // would not be in the middle of a layout-driving gesture
-            // against the same window when this code path runs.
+            // reposition them. Keep the async restore for the minimized
+            // branch (`WPF_ASYNCWINDOWPLACEMENT` + `ShowWindowAsync`):
+            // minimize is user-initiated and the user would not be in
+            // the middle of a layout-driving gesture against the same
+            // window when this code path runs. Async also keeps the
+            // pump thread from blocking on the target proc's WM_QUERYOPEN
+            // / WM_GETMINMAXINFO / WM_WINDOWPOSCHANGED handlers.
             placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
             placement.showCmd = SW_RESTORE;
             static_cast<void>(SetWindowPlacement(m_window, &placement));
-            static_cast<void>(ShowWindow(m_window, SW_SHOWNOACTIVATE));
+            static_cast<void>(ShowWindowAsync(m_window, SW_SHOWNOACTIVATE));
         }
         if(!valid_for_action())
         {
@@ -335,7 +362,12 @@ public:
 
     [[nodiscard]] PlacementAttempt show_without_activation() const
     {
-        static_cast<void>(ShowWindow(m_window, SW_SHOWNOACTIVATE));
+        // ShowWindowAsync (not ShowWindow) so a hung target proc can
+        // never block the pump thread. SW_SHOWNOACTIVATE has no
+        // post-state we read back here -- the only consumer is the
+        // focus-border overlay, which reads via DwmGetWindowAttribute
+        // on a best-effort basis.
+        static_cast<void>(ShowWindowAsync(m_window, SW_SHOWNOACTIVATE));
         if(!valid_for_action())
         {
             return PlacementAttempt{
@@ -388,6 +420,7 @@ public:
     {
         if(!valid_for_action())
         {
+            yucca::platform::focus_trace("nw.focus", "skip=invalid_for_action");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -395,10 +428,12 @@ public:
 
         if(IsIconic(m_window) != FALSE)
         {
+            yucca::platform::focus_trace("nw.focus", "restore_iconic");
             ShowWindow(m_window, SW_RESTORE);
         }
         if(!valid_for_action())
         {
+            yucca::platform::focus_trace("nw.focus", "skip=invalid_after_restore");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -410,13 +445,22 @@ public:
         const DWORD foreground_thread =
             foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
 
-        const ScopedThreadInput target_attach{current_thread, target_thread};
-        const ScopedThreadInput foreground_attach{current_thread, foreground_thread};
-        if(!valid_for_action())
         {
-            return std::unexpected{
-                make_error(core::ErrorCode::unknown_window, "native window no longer exists")
-            };
+            char buf[160];
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "target=%p fg=%p fg_root=%p fg_owner=%p",
+                static_cast<void*>(m_window),
+                static_cast<void*>(foreground),
+                static_cast<void*>(
+                    foreground == nullptr ? nullptr : GetAncestor(foreground, GA_ROOT)
+                ),
+                static_cast<void*>(
+                    foreground == nullptr ? nullptr : GetAncestor(foreground, GA_ROOTOWNER)
+                )
+            );
+            yucca::platform::focus_trace("nw.focus.entry", buf);
         }
 
         // Echo suppression: if the OS already considers this window the
@@ -425,72 +469,81 @@ public:
         // previous SetForegroundWindow), do nothing. Reissuing the
         // foreground call here would re-trigger the hook, which would
         // re-enqueue WindowFocusedEvent, which would call back into
-        // focus(), ad infinitum. Each loop iteration also synthesizes
-        // an Alt tap (see below), so a runaway echo storm mashes the
-        // Alt key into the global input stream -- breaking
-        // RegisterHotKey bindings and randomizing focus until the
-        // daemon is killed. This guard is the i3/sway invariant: the
-        // WM only asks the OS to do something the OS has not already
-        // done.
-        if(foreground == m_window)
+        // focus(), ad infinitum. This guard is the i3/sway invariant:
+        // the WM only asks the OS to do something the OS has not
+        // already done.
+        //
+        // The ancestor check covers the case where the user clicked on
+        // a child HWND of our managed window (e.g. clicking a tab
+        // inside Edge or a child pane inside Office). EVENT_SYSTEM_
+        // FOREGROUND fires for the leaf child; id_for_window walks up
+        // to the managed root and enqueues a WindowFocusedEvent for
+        // that root. Without this check we would yank focus from the
+        // user's actual click target up to the root window, then the
+        // OS would bounce focus back to a child, then we would yank
+        // again -- producing a focus thrash.
+        //
+        // Keeping the guard BEFORE any `AttachThreadInput` call below
+        // is doubly defensive: AttachThreadInput merges our message
+        // thread's input queue with the target/foreground thread's
+        // queue, and any side effect of that merge (cursor visibility,
+        // pending mouse events, IME state) is something we want to
+        // avoid on the hot no-op path. With WH_KEYBOARD_LL the
+        // original `WM_HOTKEY` misrouting concern no longer applies,
+        // but the input-queue merge is still a real (cheap-to-avoid)
+        // perturbation, so the guard stays.
+        if(foreground == m_window || GetAncestor(foreground, GA_ROOT) == m_window
+           || GetAncestor(foreground, GA_ROOTOWNER) == m_window)
         {
+            yucca::platform::focus_trace("nw.focus", "skip=ancestor_guard");
             return {};
+        }
+
+        const ScopedThreadInput target_attach{current_thread, target_thread};
+        const ScopedThreadInput foreground_attach{current_thread, foreground_thread};
+        if(!valid_for_action())
+        {
+            yucca::platform::focus_trace("nw.focus", "skip=invalid_after_attach");
+            return std::unexpected{
+                make_error(core::ErrorCode::unknown_window, "native window no longer exists")
+            };
         }
 
         // SetForegroundWindow respects a foreground-lock timeout that
         // rejects calls from processes not currently owning the
-        // foreground. The documented workaround is to inject a brief
-        // keystroke so Windows treats us as "user is active" and
-        // grants foreground rights for ~5 seconds. We inject Alt
-        // because it's the historical pick; the press+immediate-up
-        // doesn't trigger menu activation. Failures are silent.
+        // foreground. The classic workaround injects an Alt tap via
+        // SendInput so Windows treats us as "user is active". We do
+        // NOT use that here: synthetic Alt-up events race with the
+        // user's physical Alt presses, cancelling held-modifier chord
+        // shortcuts (Alt+Tab, Alt+F4, Alt+Left) whenever a focus
+        // event happens to land between the user's Alt-down and their
+        // next key. Even GetAsyncKeyState() can't prevent it -- the
+        // synthetic Alt-up sits in the input queue and collides with
+        // the user's NEXT physical Alt press.
         //
-        // CRITICAL: skip the injection when the user is physically
-        // holding a hotkey modifier. Synthesizing an Alt-UP while
-        // the real Alt is down convinces Windows the user released
-        // it, breaking held-modifier chord repeat (the next Alt+Left
-        // arrives as just "Left" and the user has to re-press Alt
-        // for every action).
-        const bool user_already_active = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0
-                                      || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0
-                                      || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0
-                                      || (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0
-                                      || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
-        if(!user_already_active)
-        {
-            std::array<INPUT, 2> inputs = {
-                INPUT{
-                    .type = INPUT_KEYBOARD,
-                    .ki =
-                        KEYBDINPUT{
-                            .wVk = VK_MENU,
-                            .wScan = 0,
-                            .dwFlags = 0,
-                            .time = 0,
-                            .dwExtraInfo = 0,
-                        },
-                },
-                INPUT{
-                    .type = INPUT_KEYBOARD,
-                    .ki =
-                        KEYBDINPUT{
-                            .wVk = VK_MENU,
-                            .wScan = 0,
-                            .dwFlags = KEYEVENTF_KEYUP,
-                            .time = 0,
-                            .dwExtraInfo = 0,
-                        },
-                },
-            };
-            static_cast<void>(
-                SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT))
-            );
-        }
-
+        // The `ScopedThreadInput` attachments above attach our message
+        // thread to both the target thread and the current foreground
+        // thread. While attached, the kernel treats the threads as one
+        // input session, so the foreground-lock check passes for free
+        // without any synthetic input. The RAII guards detach on scope
+        // exit so the shared input state can't leak out.
         BringWindowToTop(m_window);
         SetActiveWindow(m_window);
         SetFocus(m_window);
-        if(SetForegroundWindow(m_window) == FALSE)
+        const BOOL set_result = SetForegroundWindow(m_window);
+        {
+            char buf[96];
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "target=%p result=%d new_fg=%p",
+                static_cast<void*>(m_window),
+                static_cast<int>(set_result),
+                static_cast<void*>(GetForegroundWindow())
+            );
+            yucca::platform::focus_trace("nw.focus.setfg", buf);
+        }
+        if(set_result == FALSE)
         {
             return std::unexpected{
                 make_error(core::ErrorCode::invalid_argument, "SetForegroundWindow failed")

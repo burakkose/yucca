@@ -1,27 +1,23 @@
 #pragma once
 
 /// @file
-/// Owns the daemon's global hotkey table. Bridges `RegisterHotKey`'s
-/// HWND-bound, integer-keyed registration to Yucca's string-keyed
-/// bindings: the binding string is parsed once (via `parse_hotkey` in the
-/// .cpp), registered with a monotonically-assigned int id, and the
-/// reverse lookup `id → key` is provided so `WM_HOTKEY` callbacks can
-/// translate the wparam back into the original binding string.
+/// Hotkey-binding parser. The actual `(modifiers, vkey) -> binding`
+/// table lives in `KeyboardHookTable` (see `keyboard_hook.hpp`) so the
+/// `WH_KEYBOARD_LL` hook proc can look chords up directly without
+/// going through `RegisterHotKey`.
 ///
-/// Thread affinity: every public method must run on the message-window
-/// thread that bound the registry. `RegisterHotKey`/`UnregisterHotKey`
-/// route through that window's message queue, so cross-thread access
-/// would silently miss `WM_HOTKEY` deliveries.
+/// History: until the low-level keyboard hook landed, this header
+/// owned a `RegisterHotKey`-backed registry. That mechanism cannot
+/// observe Alt-based chords while the focused window is in menu mode
+/// (a documented limitation -- see `RegisterHotKey` MSDN: *"If a
+/// window is in menu mode, hotkeys that involve the ALT key are not
+/// handled."*). Apps like Notepad enter menu mode the instant Alt is
+/// tapped, so users on the WM saw `Alt+Arrow` "freeze" after rapid
+/// Alt mashing. The hook proc bypasses menu mode entirely.
 
-#include "yucca/platform/backend.hpp"
-
-#include <mutex>
 #include <optional>
-#include <string>
 #include <string_view>
-#include <unordered_map>
 
-#include "thread_affinity.hpp"
 #include <windows.h>
 
 namespace yucca::win32::detail
@@ -40,48 +36,5 @@ struct ParsedHotkey final
 /// a `ParsedHotkey`. Returns `std::nullopt` on any parse failure -- the
 /// daemon then surfaces a registration diagnostic for the binding.
 [[nodiscard]] std::optional<ParsedHotkey> parse_hotkey(std::string_view key);
-
-class HotkeyRegistry final
-{
-public:
-    HotkeyRegistry() = default;
-    HotkeyRegistry(const HotkeyRegistry&) = delete;
-    HotkeyRegistry(HotkeyRegistry&&) = delete;
-    HotkeyRegistry& operator=(const HotkeyRegistry&) = delete;
-    HotkeyRegistry& operator=(HotkeyRegistry&&) = delete;
-
-    ~HotkeyRegistry()
-    {
-        reset();
-    }
-
-    /// Binds the registry to a message-pump window. All subsequent
-    /// `RegisterHotKey` calls deliver `WM_HOTKEY` to this window.
-    void bind_to(HWND window) noexcept;
-
-    /// Registers `key` with the OS under `id`, using pre-parsed
-    /// modifiers+VK. Returns a `HotkeyRegistrationResult` whose
-    /// `registered` flag carries success/failure; the daemon emits one
-    /// per binding so user-facing diagnostics are per-key.
-    [[nodiscard]] platform::HotkeyRegistrationResult register_hotkey(
-        int id,
-        std::string_view key,
-        UINT modifiers,
-        UINT virtual_key
-    );
-
-    /// Looks up the original binding string for a `WM_HOTKEY` wparam id.
-    [[nodiscard]] std::optional<std::string> key_for(int id) const;
-
-    /// Unregisters every hotkey and clears the table. Safe to call from
-    /// the destructor and from a config reload.
-    void reset() noexcept;
-
-private:
-    ThreadAffinity m_affinity;
-    HWND m_window{};
-    mutable std::mutex m_mutex;
-    std::unordered_map<int, std::string> m_hotkeys;
-};
 
 } // namespace yucca::win32::detail
