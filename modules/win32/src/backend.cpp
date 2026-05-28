@@ -91,6 +91,34 @@ constexpr UINT_PTR fullscreen_defense_timer_id = 0x70616e6F; // "pano"
 /// deliver it. Most ticks are cheap (a `GetWindowRect` + compare); only
 /// an observed drift triggers `snap_window_to_tile`.
 constexpr UINT fullscreen_defense_interval_ms = 8;
+/// SetTimer id for the Chromium foreground-only compositor pump.
+/// Armed when foreground transitions onto a Chromium browser top-level
+/// that is BOTH `chromium_external_fullscreen_observed` AND in
+/// `external_fullscreen_acceptance_blocked` -- i.e., the user has
+/// exited engine-fullscreen via `$mod+f` while the browser still
+/// holds a JS Fullscreen API request. Each tick force-resyncs the
+/// renderer-side compositor surface to the engine's tile bounds via
+/// `force_chromium_compositor_resync`. Two effects:
+///
+///   - Click hit-tests against the in-renderer layout: clicks land at
+///     the geometric position the user expected because the
+///     compositor has been continuously rebased to tile bounds. Without
+///     the pump, Chromium's `background_fullscreen_hack_` would arm
+///     between focus shifts and click hit-tests, mis-routing the click.
+///
+///   - Renderer keepalive: the periodic `WM_WINDOWPOSCHANGING` +
+///     `SetWindowPos` pair keeps Chromium's compositor warm, which
+///     reduces the chance of the renderer going dark / stale during
+///     long HTML5 video playback (a Chromium-side compositor failure
+///     mode triggered by accumulated state churn).
+///
+/// Self-disarms on foreground change off the target, on window
+/// destroy of the target, on block erase (engine re-fullscreens the
+/// window), and on system resume. Cost: ~10 Hz with ~1-2 ms per tick
+/// for a responsive browser, 0 ms when Chromium's thread is hung
+/// (`force_chromium_compositor_resync` skips hung threads).
+constexpr UINT_PTR chromium_foreground_pump_timer_id = 0x70616E50; // "panP"
+constexpr UINT chromium_foreground_pump_interval_ms = 100;
 /// Total time a moved window stays under FLASHW_STOP supervision after a
 /// cross-desktop move. Windows' "wants attention" treatment is queued
 /// asynchronously by the shell and frequently lands 100-400 ms after the
@@ -519,6 +547,48 @@ struct Win32Backend::Impl final
     /// case is a redundant `SetTimer` (idempotent) or a one-tick
     /// delayed `KillTimer` (recovered on the next tick).
     bool fullscreen_defense_timer_active{false};
+    /// Serializes mutation of `chromium_foreground_pump_active` and
+    /// its paired `SetTimer`/`KillTimer` registration against
+    /// `message_window`. Without this, `arm` and `disarm` racing
+    /// across the actor thread (`remember_placement` → reevaluate)
+    /// and the message-pump thread (foreground hook, destroy hook,
+    /// WM_TIMER self-disarm) is a data race on the plain `bool` and
+    /// can leave the flag inconsistent with the actual Win32 timer
+    /// state (e.g., `active=false` after a successful `SetTimer`,
+    /// or `active=true` with no live timer). Held only briefly and
+    /// never nested with `placement_mutex` -- callers acquire and
+    /// release `placement_mutex` before reaching arm/disarm so lock
+    /// ordering is "placement_mutex < chromium_foreground_pump_mutex"
+    /// with no enforcement currently needed because the second is
+    /// never held while the first is taken.
+    std::mutex chromium_foreground_pump_mutex;
+    /// True while a `WM_TIMER` with `chromium_foreground_pump_timer_id`
+    /// is registered against `message_window`. ALWAYS accessed under
+    /// `chromium_foreground_pump_mutex`. Paired with
+    /// `chromium_foreground_pump_target` so the message-pump thread's
+    /// tick can read the target lock-free while arm/disarm serialise
+    /// state transitions.
+    bool chromium_foreground_pump_active{false};
+    /// Managed WindowId currently targeted by the foreground compositor
+    /// pump, or `0` when idle. `std::atomic` because the pump tick
+    /// (message-pump thread) reads it concurrently with arms/disarms
+    /// from the foreground hook (also message-pump thread) and
+    /// `remember_placement` (actor thread).
+    std::atomic<std::uint64_t> chromium_foreground_pump_target{0};
+    /// True for the duration of a `Win32Backend::apply_layout` call.
+    /// Read by `pump_chromium_foreground` to skip ticks that would
+    /// otherwise race against the engine's in-flight SetWindowPos
+    /// transitions: if the engine is re-fullscreening a window the
+    /// pump previously chased to tile bounds, the pump's tick could
+    /// observe the still-stale `visible_placements` rect (apply-layout
+    /// updates it window-by-window via `remember_placement`) and
+    /// push the HWND back to that stale rect, undoing the engine's
+    /// just-issued SetWindowPos. Skipping pump work during apply is
+    /// safe: `remember_placement` calls `reevaluate_chromium_foreground
+    /// _pump_for_id` at the end of every block-state change, so the
+    /// pump is correctly armed/disarmed by the time apply_layout
+    /// returns. Set/cleared via RAII at apply_layout entry/exit.
+    std::atomic<bool> apply_layout_in_progress{false};
     /// Original `WS_CAPTION | WS_THICKFRAME` bits saved at the moment
     /// we first stripped chrome from a window. Restored on graceful
     /// shutdown via `restore_all_chrome` so apps regain their native
@@ -822,88 +892,100 @@ struct Win32Backend::Impl final
 
     void remember_placement(const core::Placement& placement, bool applied)
     {
-        const std::scoped_lock lock{placement_mutex};
-        if(!applied)
+        // Tracks an `external_fullscreen_acceptance_blocked` change made
+        // under the lock so we can re-evaluate the Chromium foreground
+        // compositor pump AFTER the lock releases. Re-evaluation
+        // re-acquires `placement_mutex` internally; calling it under
+        // the existing lock would deadlock (std::scoped_lock /
+        // std::mutex are non-recursive).
+        std::optional<std::uint64_t> reevaluate_pump_for_id;
         {
-            return;
-        }
-        // Detect the "user just exited engine-fullscreen for this
-        // window" transition by comparing the engine-authoritative
-        // `Placement.fullscreen` field across consecutive applied
-        // placements. Setting a sticky acceptance block here lets
-        // `try_snap_back_after_location_change` refuse to re-accept
-        // any subsequent external-fullscreen attempts on this window
-        // until either the engine itself re-fullscreens (block
-        // erased) or the window is destroyed (block erased).
-        //
-        // Geometry alone CANNOT disambiguate this transition: on a
-        // single-tile workspace the ordinary tile rect equals the
-        // workspace-fullscreen rect (both cover the monitor), so a
-        // geometric "shrunk from fullscreen" test never fires for the
-        // most common reproduction scenario (Edge alone on its
-        // workspace, video into HTML5 fullscreen, $mod+f to exit).
-        // The engine, in contrast, knows exactly which mode it is in
-        // and sets `Placement.fullscreen` accordingly.
-        if(const auto previous = applied_placements.find(placement.window.value());
-           previous != applied_placements.end())
-        {
-            const bool was_fullscreen = previous->second.fullscreen;
-            const bool is_fullscreen = placement.fullscreen;
-            if(was_fullscreen && !is_fullscreen)
+            const std::scoped_lock lock{placement_mutex};
+            if(!applied)
             {
-                // User just exited engine-fullscreen for this window.
-                // Lock acceptance off so a background JS Fullscreen
-                // "request" cannot resurrect workspace-fullscreen the
-                // next time focus returns. The sticky block survives
-                // until the engine itself re-fullscreens the window
-                // (user opts in via `$mod+f`) or the window is
-                // destroyed. The browser may keep rendering its
-                // in-flight JS Fullscreen API content inside the tile
-                // rect; the per-LOCATIONCHANGE snap-back below
-                // restores the OUTER HWND geometry once when the
-                // browser asserts monitor cover, and the
-                // `pump_fullscreen_defense` timer (armed here) polls
-                // for any expansions that arrive between LOCATIONCHANGE
-                // events. Each defense tick is cheap (one
-                // `GetWindowRect` + compare); only an observed drift
-                // calls `snap_window_to_tile`, which already includes
-                // the Chromium renderer-prime so the renderer keeps
-                // pace with the HWND geometry.
-                external_fullscreen_acceptance_blocked.insert(placement.window.value());
-                yucca::platform::focus_trace(
-                    "fs.block.insert",
-                    "id=" + std::to_string(placement.window.value())
-                );
-                arm_fullscreen_defense_timer();
+                return;
             }
-            else if(!was_fullscreen && is_fullscreen)
+            // Detect the "user just exited engine-fullscreen for this
+            // window" transition by comparing the engine-authoritative
+            // `Placement.fullscreen` field across consecutive applied
+            // placements. Setting a sticky acceptance block here lets
+            // `try_snap_back_after_location_change` refuse to re-accept
+            // any subsequent external-fullscreen attempts on this window
+            // until either the engine itself re-fullscreens (block
+            // erased) or the window is destroyed (block erased).
+            //
+            // Geometry alone CANNOT disambiguate this transition: on a
+            // single-tile workspace the ordinary tile rect equals the
+            // workspace-fullscreen rect (both cover the monitor), so a
+            // geometric "shrunk from fullscreen" test never fires for the
+            // most common reproduction scenario (Edge alone on its
+            // workspace, video into HTML5 fullscreen, $mod+f to exit).
+            // The engine, in contrast, knows exactly which mode it is in
+            // and sets `Placement.fullscreen` accordingly.
+            if(const auto previous = applied_placements.find(placement.window.value());
+               previous != applied_placements.end())
             {
-                // Engine itself is putting the window back into
-                // fullscreen (the user pressed `$mod+f` again, or
-                // some other engine-driven path). Clear the sticky
-                // block so future external attempts on this window
-                // are evaluated on their merits.
-                external_fullscreen_acceptance_blocked.erase(placement.window.value());
-                yucca::platform::focus_trace(
-                    "fs.block.erase_engine_refullscreen",
-                    "id=" + std::to_string(placement.window.value())
-                );
+                const bool was_fullscreen = previous->second.fullscreen;
+                const bool is_fullscreen = placement.fullscreen;
+                if(was_fullscreen && !is_fullscreen)
+                {
+                    // User just exited engine-fullscreen for this window.
+                    // Lock acceptance off so a background JS Fullscreen
+                    // "request" cannot resurrect workspace-fullscreen the
+                    // next time focus returns. The sticky block survives
+                    // until the engine itself re-fullscreens the window
+                    // (user opts in via `$mod+f`) or the window is
+                    // destroyed. The browser may keep rendering its
+                    // in-flight JS Fullscreen API content inside the tile
+                    // rect; the per-LOCATIONCHANGE snap-back below
+                    // restores the OUTER HWND geometry once when the
+                    // browser asserts monitor cover, and the
+                    // `pump_fullscreen_defense` timer (armed here) polls
+                    // for any expansions that arrive between LOCATIONCHANGE
+                    // events. Each defense tick is cheap (one
+                    // `GetWindowRect` + compare); only an observed drift
+                    // calls `snap_window_to_tile`, which already includes
+                    // the Chromium renderer-prime so the renderer keeps
+                    // pace with the HWND geometry.
+                    external_fullscreen_acceptance_blocked.insert(placement.window.value());
+                    yucca::platform::focus_trace(
+                        "fs.block.insert",
+                        "id=" + std::to_string(placement.window.value())
+                    );
+                    arm_fullscreen_defense_timer();
+                    reevaluate_pump_for_id = placement.window.value();
+                }
+                else if(!was_fullscreen && is_fullscreen)
+                {
+                    // Engine itself is putting the window back into
+                    // fullscreen (the user pressed `$mod+f` again, or
+                    // some other engine-driven path). Clear the sticky
+                    // block so future external attempts on this window
+                    // are evaluated on their merits.
+                    external_fullscreen_acceptance_blocked.erase(placement.window.value());
+                    yucca::platform::focus_trace(
+                        "fs.block.erase_engine_refullscreen",
+                        "id=" + std::to_string(placement.window.value())
+                    );
+                    reevaluate_pump_for_id = placement.window.value();
+                }
+            }
+            applied_placements.insert_or_assign(placement.window.value(), placement);
+            if(placement.visible)
+            {
+                visible_placements[placement.window.value()] = placement.rectangle;
+                hidden_by_layout.erase(placement.window.value());
+            }
+            else
+            {
+                visible_placements.erase(placement.window.value());
+                hidden_by_layout.erase(placement.window.value());
             }
         }
-        applied_placements.insert_or_assign(placement.window.value(), placement);
-        if(placement.visible)
+        if(reevaluate_pump_for_id)
         {
-            visible_placements[placement.window.value()] = placement.rectangle;
-            hidden_by_layout.erase(placement.window.value());
-            return;
+            reevaluate_chromium_foreground_pump_for_id(*reevaluate_pump_for_id);
         }
-        visible_placements.erase(placement.window.value());
-        if(placement.minimized)
-        {
-            hidden_by_layout.erase(placement.window.value());
-            return;
-        }
-        hidden_by_layout.erase(placement.window.value());
     }
 
     void remember_virtual_desktop_placement(const core::Placement& placement)
@@ -1805,6 +1887,163 @@ struct Win32Backend::Impl final
         }
     }
 
+    /// Arms (or retargets) the Chromium foreground compositor pump on
+    /// `target_id`. Idempotent for an already-armed pump on the same
+    /// id; if the pump is armed on a different id, the target is
+    /// retargeted without a `KillTimer`/`SetTimer` round-trip. Callers
+    /// are responsible for verifying that `target_id` is currently
+    /// foreground AND in both `chromium_external_fullscreen_observed`
+    /// and `external_fullscreen_acceptance_blocked` -- the pump tick
+    /// re-validates each tick, but arming for a non-qualifying id
+    /// wastes a single tick before self-disarm.
+    ///
+    /// Acquires `chromium_foreground_pump_mutex` to serialise the
+    /// flag flip with concurrent disarms; the `target` atomic is
+    /// stored OUTSIDE the lock so the pump tick can read it lock-free.
+    void arm_chromium_foreground_pump(std::uint64_t target_id) noexcept
+    {
+        chromium_foreground_pump_target.store(target_id, std::memory_order_release);
+        const std::scoped_lock lock{chromium_foreground_pump_mutex};
+        if(chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+        {
+            return;
+        }
+        if(SetTimer(
+               message_window.native_handle(),
+               chromium_foreground_pump_timer_id,
+               chromium_foreground_pump_interval_ms,
+               nullptr
+           )
+           != 0)
+        {
+            chromium_foreground_pump_active = true;
+            yucca::platform::focus_trace("fs.fgpump.arm", "id=" + std::to_string(target_id));
+        }
+    }
+
+    /// Stops the Chromium foreground compositor pump. Idempotent; a
+    /// no-op when the pump isn't armed. Clears the target id so any
+    /// in-flight tick that races past the `KillTimer` self-disarms on
+    /// its next validation check.
+    void disarm_chromium_foreground_pump() noexcept
+    {
+        const auto previous =
+            chromium_foreground_pump_target.exchange(0, std::memory_order_acq_rel);
+        const std::scoped_lock lock{chromium_foreground_pump_mutex};
+        if(!chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+        {
+            return;
+        }
+        static_cast<void>(
+            KillTimer(message_window.native_handle(), chromium_foreground_pump_timer_id)
+        );
+        chromium_foreground_pump_active = false;
+        if(previous != 0)
+        {
+            yucca::platform::focus_trace("fs.fgpump.disarm", "id=" + std::to_string(previous));
+        }
+    }
+
+    /// Re-evaluates whether the Chromium foreground compositor pump
+    /// should be armed for `id`. Arms when `id` is the current
+    /// foreground AND is in both `chromium_external_fullscreen_observed`
+    /// AND `external_fullscreen_acceptance_blocked`; disarms when
+    /// `id` is the currently pumped target but no longer qualifies.
+    /// Foreground transitions across windows are handled by the
+    /// `EVENT_SYSTEM_FOREGROUND` hook directly; this helper covers
+    /// the in-place transitions caused by `remember_placement`
+    /// changing the blocked-set membership of a window that is
+    /// already foreground (e.g., engine-fullscreen toggle on the
+    /// focused browser).
+    void reevaluate_chromium_foreground_pump_for_id(std::uint64_t id) noexcept
+    {
+        bool qualifies = false;
+        try
+        {
+            const std::scoped_lock lock{placement_mutex};
+            qualifies = chromium_external_fullscreen_observed.contains(id)
+                     && external_fullscreen_acceptance_blocked.contains(id);
+        }
+        catch(...)
+        {
+            return;
+        }
+        if(qualifies)
+        {
+            if(is_foreground_managed_id(id))
+            {
+                arm_chromium_foreground_pump(id);
+            }
+            return;
+        }
+        if(chromium_foreground_pump_target.load(std::memory_order_acquire) == id)
+        {
+            disarm_chromium_foreground_pump();
+        }
+    }
+
+    /// Invoked by `WM_TIMER` once per `chromium_foreground_pump_interval_ms`
+    /// while the pump is armed. Re-validates the target id (still
+    /// foreground, still chromium-observed, still blocked) and force-
+    /// resyncs the renderer-side compositor surface to the engine's
+    /// tile bounds. Self-disarms when the target no longer qualifies
+    /// so a single tick of slop is the worst-case waste after a
+    /// foreground change the hook hasn't yet processed.
+    ///
+    /// Delegates the geometry compensation and the actual resync to
+    /// `maybe_resync_chromium_compositor`, which centralises the
+    /// extended-frame compensation, the chromium-observed gate, the
+    /// `IsWindow`/`IsIconic`/`active_move_size_windows` checks, and
+    /// the dedupe map so the pump never double-resyncs against a
+    /// recent foreground-hook or focus-window-driven resync. The
+    /// dedupe window is set to half the pump interval so back-to-back
+    /// ticks always resync (otherwise the pump would never see its
+    /// own work land) but a fresh tick within ~50 ms of an external
+    /// resync is collapsed.
+    ///
+    /// Skips work entirely while `apply_layout` is in progress on the
+    /// actor thread: pushing to the stale `visible_placements` rect
+    /// would race against the engine's in-flight SetWindowPos
+    /// transitions and could undo an engine-fullscreen pivot.
+    void pump_chromium_foreground() noexcept
+    {
+        if(apply_layout_in_progress.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        const auto id = chromium_foreground_pump_target.load(std::memory_order_acquire);
+        if(id == 0)
+        {
+            disarm_chromium_foreground_pump();
+            return;
+        }
+        if(!is_foreground_managed_id(id))
+        {
+            disarm_chromium_foreground_pump();
+            return;
+        }
+        bool still_blocked = false;
+        try
+        {
+            const std::scoped_lock lock{placement_mutex};
+            still_blocked = chromium_external_fullscreen_observed.contains(id)
+                         && external_fullscreen_acceptance_blocked.contains(id);
+        }
+        catch(...)
+        {
+            return;
+        }
+        if(!still_blocked)
+        {
+            disarm_chromium_foreground_pump();
+            return;
+        }
+        static_cast<void>(maybe_resync_chromium_compositor(
+            id,
+            std::chrono::milliseconds{chromium_foreground_pump_interval_ms / 2}
+        ));
+    }
+
     /// Reports whether the current foreground HWND, walked up
     /// `GA_ROOT` / `GA_ROOTOWNER` the way `id_for_window` does (so
     /// Edge child HWNDs map to the managed root), resolves to a
@@ -2199,6 +2438,11 @@ struct Win32Backend::Impl final
                 self->pump_fullscreen_defense();
                 return 0;
             }
+            if(message == WM_TIMER && word_param == chromium_foreground_pump_timer_id)
+            {
+                self->pump_chromium_foreground();
+                return 0;
+            }
             if(message == WM_POWERBROADCAST)
             {
                 // System resume can invalidate cached immersive-shell
@@ -2238,6 +2482,7 @@ struct Win32Backend::Impl final
                         ));
                         self->fullscreen_defense_timer_active = false;
                     }
+                    self->disarm_chromium_foreground_pump();
                     static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
                 }
                 return TRUE;
@@ -2377,6 +2622,46 @@ struct Win32Backend::Impl final
                         std::chrono::milliseconds{100}
                     ));
                 }
+                // Arm or retarget the Chromium foreground compositor pump
+                // for the new foreground when it is a chromium-observed
+                // browser still in the `external_fullscreen_acceptance_
+                // blocked` set; disarm otherwise. The pump keeps the
+                // renderer compositor surface continuously synced to
+                // tile bounds so click hit-tests land on the
+                // user-visible layout (Bug 2 mitigation) and keeps the
+                // Chromium compositor warm against long-playback
+                // dark-renderer failures (Bug 3 watchdog). See the
+                // `chromium_foreground_pump_timer_id` constant for the
+                // full design.
+                if(new_id)
+                {
+                    bool qualifies = false;
+                    try
+                    {
+                        const std::scoped_lock lock{self->placement_mutex};
+                        qualifies =
+                            self->chromium_external_fullscreen_observed.contains(new_id->value())
+                            && self->external_fullscreen_acceptance_blocked.contains(
+                                new_id->value()
+                            );
+                    }
+                    catch(...)
+                    {
+                        qualifies = false;
+                    }
+                    if(qualifies)
+                    {
+                        self->arm_chromium_foreground_pump(new_id->value());
+                    }
+                    else
+                    {
+                        self->disarm_chromium_foreground_pump();
+                    }
+                }
+                else
+                {
+                    self->disarm_chromium_foreground_pump();
+                }
                 if(new_id)
                 {
                     char buf[128];
@@ -2446,6 +2731,16 @@ struct Win32Backend::Impl final
                     self->original_chrome_bits.erase(id->value());
                     self->windows_with_custom_chrome.erase(id->value());
                     self->pending_flash_stops.erase(window);
+                    // Disarm the foreground compositor pump if it was
+                    // tracking this window -- the HWND is gone and any
+                    // pump tick would just self-disarm on its next
+                    // validation pass; clearing now saves a tick of
+                    // slop.
+                    if(self->chromium_foreground_pump_target.load(std::memory_order_relaxed)
+                       == id->value())
+                    {
+                        self->disarm_chromium_foreground_pump();
+                    }
                     static_cast<void>(self->enqueue(core::WindowDestroyedEvent{.window = *id}));
                 }
                 return;
@@ -2935,6 +3230,35 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
     };
     const ApplyExitTrace apply_exit_trace;
 
+    // RAII guard around `apply_layout_in_progress` so the Chromium
+    // foreground compositor pump skips ticks while the engine is
+    // applying SetWindowPos transitions window-by-window. Without
+    // this gate the pump could observe a stale `visible_placements`
+    // entry (apply-layout updates it via `remember_placement` AFTER
+    // SetWindowPos returns) and undo an engine-fullscreen pivot by
+    // pushing the HWND back to the previous tile rect. The pump is
+    // correctly armed/disarmed by `remember_placement` →
+    // `reevaluate_chromium_foreground_pump_for_id` for each window
+    // touched, so by the time this guard releases the pump state
+    // matches the new layout.
+    struct ApplyInProgressGuard
+    {
+        std::atomic<bool>& flag;
+        explicit ApplyInProgressGuard(std::atomic<bool>& f) noexcept : flag{f}
+        {
+            flag.store(true, std::memory_order_release);
+        }
+        ApplyInProgressGuard(const ApplyInProgressGuard&) = delete;
+        ApplyInProgressGuard(ApplyInProgressGuard&&) = delete;
+        ApplyInProgressGuard& operator=(const ApplyInProgressGuard&) = delete;
+        ApplyInProgressGuard& operator=(ApplyInProgressGuard&&) = delete;
+        ~ApplyInProgressGuard()
+        {
+            flag.store(false, std::memory_order_release);
+        }
+    };
+    const ApplyInProgressGuard apply_in_progress_guard{m_impl->apply_layout_in_progress};
+
     // Push the requested focus-border color to the overlay BEFORE
     // computing placements so the overlay paints with the right color
     // on the very first apply after a config reload. `set_color` is a
@@ -2961,6 +3285,47 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
     std::vector<platform::PlacementResult> results(placements.size());
     std::vector<DeferredPlacement> deferred;
     deferred.reserve(placements.size());
+    // Snapshot the previous applied geometry for every chromium-observed
+    // id that appears in this placement set. Used by the chromium
+    // compositor resync queue below to skip resyncs for placements whose
+    // engine-level rectangle is identical to the previous apply (i.e.,
+    // a force-reapply that did not actually move the window). Each
+    // resync round-trip sends Chromium a `WM_WINDOWPOSCHANGING` +
+    // synchronous `SetWindowPos` pair; firing those when nothing
+    // changed accumulates churn against Edge's compositor on rapid
+    // workspace toggles and has been observed to leave Edge with a
+    // blank (post-loss) renderer surface. Captured up front because
+    // `remember_placement` (called from the deferred loop below) will
+    // overwrite `applied_placements` with the new rectangle before we
+    // reach the resync queue.
+    std::unordered_map<std::uint64_t, std::optional<core::Rect>> prev_chromium_geom;
+    try
+    {
+        const std::scoped_lock lock{m_impl->placement_mutex};
+        for(const auto& placement : placements)
+        {
+            if(!placement.visible)
+            {
+                continue;
+            }
+            const auto id = placement.window.value();
+            if(!m_impl->chromium_external_fullscreen_observed.contains(id))
+            {
+                continue;
+            }
+            const auto it = m_impl->applied_placements.find(id);
+            prev_chromium_geom.emplace(
+                id,
+                (it != m_impl->applied_placements.end() && it->second.visible)
+                    ? std::optional<core::Rect>{it->second.rectangle}
+                    : std::nullopt
+            );
+        }
+    }
+    catch(...)
+    {
+        prev_chromium_geom.clear();
+    }
     std::optional<core::Rect> focused_rectangle;
     // Carries the requested focus-border thickness alongside the
     // focused rectangle. For `border pixel N` placements we honor N;
@@ -3225,7 +3590,20 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
     // placement lock to read the observed set + record the dedupe
     // timestamp, release the lock before calling Win32, then iterate
     // the captured pairs.
+    //
+    // Two safety filters keep the resync rate bounded so we do not
+    // hammer Chromium's compositor on rapid same-name workspace
+    // activations:
+    //   1. Skip if the placement geometry is identical to what we
+    //      last applied AND the window was already visible. Identical
+    //      geometry means the renderer surface is already in sync.
+    //   2. Skip if a previous resync for this id landed within the
+    //      apply-layout dedupe window. Catches bursty force reapplies
+    //      caused by hotkey spam, virtual-desktop bouncing, or any
+    //      other path that re-emits the same placement set in quick
+    //      succession.
     std::vector<std::pair<HWND, RECT>> chromium_resync_targets;
+    constexpr auto apply_layout_resync_dedupe = std::chrono::milliseconds{150};
     try
     {
         const std::scoped_lock lock{m_impl->placement_mutex};
@@ -3237,11 +3615,27 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             {
                 continue;
             }
-            // Mark dedupe even though we have nothing here that
-            // would short-circuit -- this lets the
-            // EVENT_SYSTEM_FOREGROUND hook that lands a few ms
-            // later (when the new focused window pulls foreground)
-            // coalesce against the resync we just performed.
+            const auto prev_it = prev_chromium_geom.find(id);
+            const bool geometry_unchanged = prev_it != prev_chromium_geom.end()
+                                         && prev_it->second.has_value()
+                                         && *prev_it->second == item.placement.rectangle;
+            if(geometry_unchanged)
+            {
+                if(const auto last_it = m_impl->chromium_compositor_resync_dedupe.find(id);
+                   last_it != m_impl->chromium_compositor_resync_dedupe.end()
+                   && now - last_it->second < apply_layout_resync_dedupe)
+                {
+                    yucca::platform::focus_trace(
+                        "fs.reprime.apply_skip",
+                        "id=" + std::to_string(id) + " reason=unchanged_dedupe"
+                    );
+                    continue;
+                }
+            }
+            // Mark dedupe so the EVENT_SYSTEM_FOREGROUND hook that
+            // lands a few ms later (when the new focused window
+            // pulls foreground) coalesces against the resync we are
+            // about to perform.
             m_impl->chromium_compositor_resync_dedupe[id] = now;
             chromium_resync_targets.emplace_back(item.window.native_handle(), item.target);
         }
