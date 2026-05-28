@@ -205,7 +205,22 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                         "ws=" + workspace.name
                     );
                     apply_pending_focus_for_active_workspace();
-                    return apply_current_layout(true);
+                    auto applied = apply_current_layout(true);
+                    if(!applied)
+                    {
+                        return applied;
+                    }
+                    // Always push focus to the backend on workspace
+                    // activation -- the OS-driven VD switch path
+                    // (Win+Ctrl+Left/Right) does not flow through
+                    // apply_command, so the focus effect emitted by
+                    // WorkspaceCommand would never reach the backend
+                    // here. Without this call the foreground (and
+                    // therefore the keyboard input target) stays on
+                    // whichever window last held it -- typically a
+                    // window on the workspace we just left.
+                    focus_active_window();
+                    return applied;
                 }
                 platform::focus_trace(
                     "ctrl.ws_activated.switch",
@@ -224,7 +239,21 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     };
                 }
                 apply_pending_focus_for_active_workspace();
-                return apply_current_layout(true);
+                auto applied = apply_current_layout(true);
+                if(!applied)
+                {
+                    return applied;
+                }
+                // See same-name branch above: OS-driven VD switches
+                // never dispatch effects through the controller, so
+                // the FocusWindowEffect that WorkspaceCommand now
+                // emits in layout_commands.cpp would be discarded.
+                // Calling focus_active_window() unconditionally here
+                // restores the invariant that workspace activation
+                // routes keyboard input to the workspace's focused
+                // window.
+                focus_active_window();
+                return applied;
             },
             [&](const core::HotkeyPressedEvent& hotkey) -> Result
             {

@@ -139,7 +139,20 @@ std::expected<std::vector<Effect>, Error> LayoutEngine::apply_command(const Comm
                         switch_workspace(m_previous_workspace_name);
                         break;
                 }
-                return layout_effect();
+                // Emit focus effects so the controller pushes the new
+                // workspace's focused window all the way to the backend
+                // (SetForegroundWindow + keyboard input attach).
+                // Without these effects only the visual focus border
+                // updates (apply_layout draws from placement.focused);
+                // the OS still routes keyboard input to whatever window
+                // last held foreground -- typically a window on the
+                // workspace we just switched away from.
+                auto effects = layout_effect();
+                if(const auto focus = focused_window())
+                {
+                    append_focus_effects(effects, *focus);
+                }
+                return effects;
             },
             [&](const FullscreenCommand& fullscreen) -> Result
             {
