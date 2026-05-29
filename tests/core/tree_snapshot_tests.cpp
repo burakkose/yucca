@@ -588,3 +588,39 @@ YUCCA_TEST(snapshot_tabbed_container_switches_active_child_on_focus_change)
     YUCCA_EXPECT_TRUE(snapshot.contains("W201 rect=(0,32)x(800,568) visible"));
     YUCCA_EXPECT_TRUE(snapshot.contains("W203 rect=(0,0)x(0,0)"));
 }
+
+YUCCA_TEST(snapshot_inserting_into_tabbed_container_focuses_new_child)
+{
+    LayoutEngine engine{snapshot_work_area};
+    insert_managed(engine, window_a);
+    insert_managed(engine, window_b);
+    apply(engine, LayoutCommand{.layout = ContainerLayout::tabbed});
+
+    // window_b is the active tab before the new window arrives.
+    auto snapshot = serialize_layout_snapshot(engine);
+    YUCCA_EXPECT_TRUE(snapshot.contains("W202 rect=(0,32)x(800,568) visible"));
+
+    // A new window that lands inside the tabbed container must become
+    // the visible (active) tab so the user can immediately interact
+    // with what they just spawned -- matching Sway's behavior. Without
+    // this the new tab is appended but the previous tab keeps the
+    // foreground rectangle.
+    insert_managed(engine, window_c);
+    snapshot = serialize_layout_snapshot(engine);
+    YUCCA_EXPECT_TRUE(snapshot.contains("W203 rect=(0,32)x(800,568) visible"));
+    YUCCA_EXPECT_TRUE(snapshot.contains("W202 rect=(0,0)x(0,0)"));
+}
+
+YUCCA_TEST(snapshot_inserting_into_stacked_container_focuses_new_child)
+{
+    LayoutEngine engine{snapshot_work_area};
+    insert_managed(engine, window_a);
+    insert_managed(engine, window_b);
+    apply(engine, LayoutCommand{.layout = ContainerLayout::stacked});
+
+    insert_managed(engine, window_c);
+    const auto snapshot = serialize_layout_snapshot(engine);
+    YUCCA_EXPECT_TRUE(snapshot.contains("W203 rect=(0,96)x(800,504) visible"));
+    YUCCA_EXPECT_TRUE(snapshot.contains("W201 rect=(0,0)x(0,0)"));
+    YUCCA_EXPECT_TRUE(snapshot.contains("W202 rect=(0,0)x(0,0)"));
+}

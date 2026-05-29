@@ -2366,8 +2366,17 @@ YUCCA_TEST(runtime_ignores_utility_windows_without_reserving_tiles)
     std::filesystem::remove(config_path);
 }
 
-YUCCA_TEST(runtime_discovery_and_reconcile_bursts_do_not_steal_native_focus)
+YUCCA_TEST(runtime_discovery_focuses_new_window_and_burst_does_not_repeat)
 {
+    // Regression for "new tab/window does not receive keyboard focus":
+    // when a window is discovered (i3/sway semantics: newly managed
+    // windows receive focus), reconcile must push that focus to the
+    // backend so `SetForegroundWindow` actually moves the OS keyboard
+    // target. Without this, the new tab becomes visible (correct in the
+    // core model) but typing still goes to the previously-focused -- and
+    // now hidden -- sibling. Repeated reconcile/reapply events in the
+    // same burst must NOT re-issue the focus call once the model has
+    // settled.
     const auto config_path = unique_config_path("yucca-runtime-input-burst-focus-test");
     write_config(config_path, "bindsym Mod4+r reload\n");
 
@@ -2395,9 +2404,45 @@ YUCCA_TEST(runtime_discovery_and_reconcile_bursts_do_not_steal_native_focus)
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(third_runtime_window));
     YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{third_runtime_window});
-    YUCCA_EXPECT_TRUE(backend.state().focused_windows.empty());
+    // Exactly one focus push: the WindowDiscoveredEvent's reconcile
+    // observed a focus change (W2 -> W3); the follow-up
+    // ReconcileRequestedEvent and LayoutReapplyRequestedEvent see the
+    // model already settled on W3 and must not refire focus.
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{1});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
     YUCCA_EXPECT_TRUE(!backend.state().applied_placements.empty());
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_no_op_reconcile_burst_does_not_refocus)
+{
+    // Companion to the discovery-focus regression: when reconcile is
+    // triggered (periodic tick, EVENT_OBJECT_CREATE for a tooltip,
+    // ...) and the active workspace's focused window does NOT change,
+    // we must not call `backend.focus_window` -- doing so would race
+    // against the user's most recent native focus action (e.g., they
+    // clicked into another app and we'd yank focus right back).
+    const auto config_path = unique_config_path("yucca-runtime-noop-reconcile-focus-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().focused_windows.clear();
+    backend.state().call_log.clear();
+    backend.state().applied_placements.clear();
+
+    for(int i = 0; i < 5; ++i)
+    {
+        backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
+    }
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    YUCCA_EXPECT_TRUE(backend.state().focused_windows.empty());
 
     std::filesystem::remove(config_path);
 }
