@@ -50,7 +50,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowFocusedEvent& focused) -> Result
             {
-                YUCCA_TRACEF(
+                yucca::logging::log(
                     "ctrl.focus_event",
                     "window={} os_synced={}",
                     focused.window.value(),
@@ -58,7 +58,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 );
                 if(!window_is_in_active_workspace(focused.window))
                 {
-                    YUCCA_TRACEF("ctrl.focus_event", "skip=cross_workspace");
+                    yucca::logging::log("ctrl.focus_event", "skip=cross_workspace");
                     remember_cross_workspace_focus(focused.window);
                     return {};
                 }
@@ -73,18 +73,18 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 // redundant event so the loop cannot start.
                 if(m_layout.focused_window() == focused.window)
                 {
-                    YUCCA_TRACEF("ctrl.focus_event", "skip=already_focused");
+                    yucca::logging::log("ctrl.focus_event", "skip=already_focused");
                     return {};
                 }
                 if(!m_layout.focus_window(focused.window))
                 {
-                    YUCCA_TRACEF("ctrl.focus_event", "skip=layout_rejected");
+                    yucca::logging::log("ctrl.focus_event", "skip=layout_rejected");
                     return {};
                 }
                 auto applied = apply_current_layout();
                 if(!applied)
                 {
-                    YUCCA_TRACEF("ctrl.focus_event", "skip=apply_failed");
+                    yucca::logging::log("ctrl.focus_event", "skip=apply_failed");
                     return applied;
                 }
                 // The hook-driven path (`EVENT_SYSTEM_FOREGROUND`)
@@ -100,10 +100,10 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 // tab.
                 if(focused.foreground_already_changed)
                 {
-                    YUCCA_TRACEF("ctrl.focus_event", "skip=os_already_focused");
+                    yucca::logging::log("ctrl.focus_event", "skip=os_already_focused");
                     return {};
                 }
-                YUCCA_TRACEF(
+                yucca::logging::log(
                     "ctrl.focus_event",
                     "call_backend_focus window={}",
                     focused.window.value()
@@ -155,7 +155,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowMaximizedChangedEvent& maximized) -> Result
             {
-                YUCCA_TRACEF(
+                yucca::logging::log(
                     "ctrl.max_changed",
                     "id={} max={}",
                     maximized.window.value(),
@@ -185,7 +185,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             {
                 if(workspace.name.empty())
                 {
-                    YUCCA_TRACE("ctrl.ws_activated.skip_empty");
+                    yucca::logging::log("ctrl.ws_activated.skip_empty");
                     return {};
                 }
                 if(m_layout.active_workspace() == workspace.name)
@@ -203,7 +203,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     // re-validation so any drifted window is snapped
                     // back to its tile rect before the user sees the
                     // workspace return.
-                    YUCCA_TRACEF(
+                    yucca::logging::log(
                         "ctrl.ws_activated.same_name_force_apply",
                         "ws={}",
                         workspace.name
@@ -226,7 +226,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     focus_active_window();
                     return applied;
                 }
-                YUCCA_TRACEF(
+                yucca::logging::log(
                     "ctrl.ws_activated.switch",
                     "from={} to={}",
                     m_layout.active_workspace(),
@@ -263,7 +263,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::HotkeyPressedEvent& hotkey) -> Result
             {
-                YUCCA_TRACEF("ctrl.hotkey", "{}", hotkey.binding);
+                yucca::logging::log("ctrl.hotkey", "{}", hotkey.binding);
                 sync_foreground_focus(hotkey.foreground_window);
                 const auto command =
                     detail::command_for_binding(m_config.bindings, m_current_mode, hotkey.binding);

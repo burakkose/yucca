@@ -33,8 +33,6 @@ HeaderFilterRegex: '^(.*/)?(apps|modules|tests)/'
 FormatStyle: file
 
 CheckOptions:
-  - key: cppcoreguidelines-avoid-do-while.IgnoreMacros
-    value: 'true'
   - key: readability-identifier-naming.ClassCase
     value: CamelCase
   - key: readability-identifier-naming.StructCase

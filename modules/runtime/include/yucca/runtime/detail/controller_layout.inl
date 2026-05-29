@@ -35,7 +35,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
     bool sync_workspaces
 )
 {
-    YUCCA_TRACEF("ctrl.apply.start", "sync_ws={}", sync_workspaces ? 1 : 0);
+    yucca::logging::log("ctrl.apply.start", "sync_ws={}", sync_workspaces ? 1 : 0);
     struct ApplyExitTrace
     {
         ApplyExitTrace() = default;
@@ -45,7 +45,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
         ApplyExitTrace& operator=(ApplyExitTrace&&) = delete;
         ~ApplyExitTrace()
         {
-            YUCCA_TRACE("ctrl.apply.end");
+            yucca::logging::log("ctrl.apply.end");
         }
     };
     const ApplyExitTrace apply_exit_trace;
@@ -66,7 +66,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
             // relocate it.
             const auto previous_assignments =
                 window_workspace_assignments(m_synced_workspace_snapshot);
-            YUCCA_TRACE("ctrl.apply.sync_ws.call");
+            yucca::logging::log("ctrl.apply.sync_ws.call");
             if(auto synced = m_backend.sync_workspaces(workspace_desktops); !synced)
             {
                 m_workspace_sync_dirty = true;
@@ -112,7 +112,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
         return {};
     }
 
-    YUCCA_TRACEF(
+    yucca::logging::log(
         "ctrl.apply.layout_call",
         "n={} force={}",
         m_cached_placements.size(),
@@ -125,7 +125,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
             .focus_border_color = m_layout.options().focused_border_color,
         }
     );
-    YUCCA_TRACE("ctrl.apply.layout_returned");
+    yucca::logging::log("ctrl.apply.layout_returned");
     if(!results)
     {
         return std::unexpected{detail::make_error(

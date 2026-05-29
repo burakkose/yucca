@@ -21,7 +21,7 @@
 #include "yucca/core/error.hpp"
 #include "yucca/core/types.hpp"
 #include "yucca/platform/backend.hpp"
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
 #include <array>
 #include <cstddef>
@@ -420,7 +420,7 @@ public:
     {
         if(!valid_for_action())
         {
-            YUCCA_TRACEF("nw.focus", "skip=invalid_for_action");
+            yucca::logging::log("nw.focus", "skip=invalid_for_action");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -428,12 +428,12 @@ public:
 
         if(IsIconic(m_window) != FALSE)
         {
-            YUCCA_TRACEF("nw.focus", "restore_iconic");
+            yucca::logging::log("nw.focus", "restore_iconic");
             ShowWindow(m_window, SW_RESTORE);
         }
         if(!valid_for_action())
         {
-            YUCCA_TRACEF("nw.focus", "skip=invalid_after_restore");
+            yucca::logging::log("nw.focus", "skip=invalid_after_restore");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -446,7 +446,7 @@ public:
             foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
 
         {
-            YUCCA_TRACEF(
+            yucca::logging::log(
                 "nw.focus.entry",
                 "target={} fg={} fg_root={} fg_owner={}",
                 static_cast<void*>(m_window),
@@ -492,7 +492,7 @@ public:
         if(foreground == m_window || GetAncestor(foreground, GA_ROOT) == m_window
            || GetAncestor(foreground, GA_ROOTOWNER) == m_window)
         {
-            YUCCA_TRACEF("nw.focus", "skip=ancestor_guard");
+            yucca::logging::log("nw.focus", "skip=ancestor_guard");
             return {};
         }
 
@@ -500,7 +500,7 @@ public:
         const ScopedThreadInput foreground_attach{current_thread, foreground_thread};
         if(!valid_for_action())
         {
-            YUCCA_TRACEF("nw.focus", "skip=invalid_after_attach");
+            yucca::logging::log("nw.focus", "skip=invalid_after_attach");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -529,7 +529,7 @@ public:
         SetFocus(m_window);
         const BOOL set_result = SetForegroundWindow(m_window);
         {
-            YUCCA_TRACEF(
+            yucca::logging::log(
                 "nw.focus.setfg",
                 "target={} result={} new_fg={}",
                 static_cast<void*>(m_window),

@@ -55,10 +55,10 @@ void WindowManagerController<Backend>::focus_active_window()
     const auto focus = m_layout.focused_window();
     if(!focus)
     {
-        YUCCA_TRACEF("ctrl.focus_active", "skip=no_focus");
+        yucca::logging::log("ctrl.focus_active", "skip=no_focus");
         return;
     }
-    YUCCA_TRACEF("ctrl.focus_active", "call_backend window={}", focus->value());
+    yucca::logging::log("ctrl.focus_active", "call_backend window={}", focus->value());
     if(auto focused = m_backend.focus_window(*focus); !focused)
     {
         note("focus failed: " + focused.error().message);

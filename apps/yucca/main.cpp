@@ -4,7 +4,7 @@
     #include "yucca/runtime/controller.hpp"
 #endif
 
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
 #include <exception>
 #include <filesystem>
@@ -84,11 +84,11 @@ int main(int argument_count, char** arguments)
 {
     try
     {
-        // Initialise the diagnostic trace sink before any worker
-        // thread spawns. Reads YUCCA_FOCUS_TRACE from the env once;
-        // every YUCCA_TRACE / YUCCA_TRACEF site is a relaxed-load
-        // no-op until this enables it.
-        yucca::platform::focus_trace_init();
+        // Initialise the diagnostic log sink before any worker
+        // thread spawns. Reads YUCCA_LOG from the env once; every
+        // yucca::logging::log() site is a relaxed-load no-op until
+        // this enables it.
+        yucca::logging::init();
 
         auto cli = parse_arguments(argument_count, arguments);
         if(!cli)

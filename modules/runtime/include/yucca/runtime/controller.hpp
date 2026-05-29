@@ -4,7 +4,7 @@
 #include "yucca/core/event.hpp"
 #include "yucca/core/layout.hpp"
 #include "yucca/platform/backend.hpp"
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
 #include <filesystem>
 #include <iosfwd>

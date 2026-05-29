@@ -2,7 +2,7 @@
 
 #include "yucca/core/command.hpp"
 #include "yucca/core/event.hpp"
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
 #include <array>
 #include <cstdint>
@@ -328,7 +328,7 @@ enum class ServeResult : std::uint8_t
                    }
                ))
             {
-                YUCCA_TRACEF("pipe.enqueue", "text=\"{}\"", command_text);
+                yucca::logging::log("pipe.enqueue", "text=\"{}\"", command_text);
                 static_cast<void>(PostMessageW(wake_window, WM_NULL, 0, 0));
                 response = std::string{ipc::ok_response};
             }

@@ -1,6 +1,6 @@
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
-#if YUCCA_FOCUS_TRACE
+#if YUCCA_LOGGING
 
     #include <atomic>
     #include <chrono>
@@ -32,39 +32,38 @@
         #include <windows.h> // NOLINT(misc-include-cleaner)
     #endif
 
-namespace yucca::platform
+namespace yucca::logging
 {
 
 namespace detail
 {
-// Runtime gate. Stays false until focus_trace_init() opens the sink.
-// All hot-path checks read this with a relaxed load -- they are
-// already wrapped in an `if (focus_trace_enabled()) [[unlikely]]`
-// branch so a stale read just means one trace gets dropped during
-// init, never a torn write or memory-order violation.
+// Runtime gate. Stays false until init() opens the sink. All hot-path
+// reads are relaxed because they are already wrapped in an
+// `if (enabled()) [[unlikely]]` branch -- a stale read just drops one
+// line during init, never a torn write.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-std::atomic<bool> focus_trace_runtime_enabled{false};
+std::atomic<bool> runtime_enabled{false};
 } // namespace detail
 
 namespace
 {
 
-constexpr const char* env_var_name = "YUCCA_FOCUS_TRACE";
+constexpr const char* env_var_name = "YUCCA_LOG";
     #ifdef _WIN32
 constexpr const char* env_temp = "TEMP";
 constexpr const char* env_tmp = "TMP";
     #endif
-constexpr std::string_view default_filename = "yucca-focus.log";
+constexpr std::string_view default_filename = "yucca.log";
 
-struct TraceSink final
+struct Sink final
 {
     std::FILE* file{nullptr};
     std::mutex mutex;
 };
 
-TraceSink& sink() noexcept
+Sink& sink() noexcept
 {
-    static TraceSink instance;
+    static Sink instance;
     return instance;
 }
 
@@ -90,9 +89,7 @@ std::optional<std::string> safe_getenv(const char* name) noexcept
     }
 }
 
-[[nodiscard]] std::optional<std::filesystem::path> resolve_trace_path(
-    std::string_view value
-) noexcept
+[[nodiscard]] std::optional<std::filesystem::path> resolve_log_path(std::string_view value) noexcept
 {
     try
     {
@@ -122,7 +119,7 @@ std::optional<std::string> safe_getenv(const char* name) noexcept
 
 } // namespace
 
-void focus_trace_init() noexcept
+void init() noexcept
 {
     static std::once_flag once;
     std::call_once(
@@ -136,7 +133,7 @@ void focus_trace_init() noexcept
                 {
                     return;
                 }
-                const auto path = resolve_trace_path(*env);
+                const auto path = resolve_log_path(*env);
                 if(!path.has_value())
                 {
                     return;
@@ -144,7 +141,7 @@ void focus_trace_init() noexcept
                 std::FILE* opened = nullptr;
     #ifdef _WIN32
                 // _fsopen with _SH_DENYWR lets external readers
-                // (powershell, notepad, ...) tail the trace while the
+                // (powershell, notepad, ...) tail the log while the
                 // daemon writes.
                 opened = ::_fsopen(path->string().c_str(), "w", _SH_DENYWR);
     #else
@@ -156,18 +153,16 @@ void focus_trace_init() noexcept
                 }
                 std::setvbuf(opened, nullptr, _IOLBF, 4096);
                 sink().file = opened;
-                // Release-store: a subsequent relaxed load on the hot
-                // path may observe `true` without a fence, but the file
-                // pointer write above is sequenced before the store and
-                // any thread that reads `true` will then go through a
-                // mutex-protected emit which synchronises with this
-                // store via the standard library's mutex acquire.
-                detail::focus_trace_runtime_enabled.store(true, std::memory_order_release);
+                // Release-store pairs with the relaxed loads on the hot
+                // path. Any thread that observes `true` and then takes
+                // the sink mutex synchronises with this store via the
+                // standard library's mutex acquire.
+                detail::runtime_enabled.store(true, std::memory_order_release);
             }
             catch(...) // NOLINT(bugprone-empty-catch)
             {
                 // Init must never throw. A failure leaves the runtime
-                // gate disabled and every YUCCA_TRACE* call becomes the
+                // gate disabled and every log() call becomes the
                 // relaxed-load-and-branch no-op.
             }
         }
@@ -177,7 +172,7 @@ void focus_trace_init() noexcept
 namespace detail
 {
 
-void focus_trace_emit(std::string_view tag, std::string_view detail_text) noexcept
+void emit(std::string_view tag, std::string_view detail_text) noexcept
 {
     auto& s = sink();
     if(s.file == nullptr)
@@ -221,26 +216,26 @@ void focus_trace_emit(std::string_view tag, std::string_view detail_text) noexce
     }
     catch(...) // NOLINT(bugprone-empty-catch)
     {
-        // Trace must never throw out to the caller. We cannot log
-        // via focus_trace itself (would recurse), so the line is
+        // Logging must never throw out to the caller. We cannot
+        // log via log() itself (would recurse), so the line is
         // dropped.
     }
 }
 
 } // namespace detail
 
-} // namespace yucca::platform
+} // namespace yucca::logging
 
-#else // YUCCA_FOCUS_TRACE == 0
+#else // YUCCA_LOGGING == 0
 
-namespace yucca::platform
+namespace yucca::logging
 {
 
-void focus_trace_init() noexcept
+void init() noexcept
 {
     // Compile-time gate is off; the runtime sink is never opened.
 }
 
-} // namespace yucca::platform
+} // namespace yucca::logging
 
 #endif

@@ -1,7 +1,7 @@
 #include "tab_bar_overlay.hpp"
 
 #include "yucca/core/types.hpp"
-#include "yucca/platform/focus_trace.hpp"
+#include "yucca/platform/logging.hpp"
 
 #include <algorithm>
 #include <array>
@@ -312,7 +312,7 @@ void TabBarOverlay::show(
         // propagate across the Win32 boundary. Keep the previous bar
         // contents and skip the resize/repaint so we do not show stale
         // titles against a fresh geometry.
-        YUCCA_TRACEF("tabbar", "show_state_alloc_failed");
+        yucca::logging::log("tabbar", "show_state_alloc_failed");
         return;
     }
     SetWindowPos(
@@ -491,7 +491,7 @@ void TabBarOverlay::dispatch_click(int x, int y) const noexcept
     {
         // The focus callback hops back into the runtime; any failure
         // there must not unwind across the Win32 click handler.
-        YUCCA_TRACEF("tabbar", "dispatch_click_failed");
+        yucca::logging::log("tabbar", "dispatch_click_failed");
     }
 }
 
@@ -701,7 +701,7 @@ void TabBarOverlay::paint(HWND window, HDC dc_handle) const noexcept
         // Title-string allocation or DWM calls in the paint pipeline
         // must not unwind across WM_PAINT. The window will be repainted
         // on the next invalidation; drop this frame.
-        YUCCA_TRACEF("tabbar", "paint_failed");
+        yucca::logging::log("tabbar", "paint_failed");
     }
 }
 
