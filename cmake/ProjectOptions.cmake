@@ -18,6 +18,11 @@ set_property(
 )
 option(YUCCA_ENABLE_COVERAGE "Enable LLVM source coverage instrumentation" OFF)
 option(YUCCA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(
+    YUCCA_ENABLE_FOCUS_TRACE
+    "Compile in the focus_trace diagnostic logger (still gated at runtime by the YUCCA_FOCUS_TRACE env var)"
+    ON
+)
 
 function(yucca_setup_options)
     if(PROJECT_IS_TOP_LEVEL)

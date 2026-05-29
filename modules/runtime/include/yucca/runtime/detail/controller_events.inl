@@ -50,14 +50,15 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowFocusedEvent& focused) -> Result
             {
-                platform::focus_trace(
+                YUCCA_TRACEF(
                     "ctrl.focus_event",
-                    "window=" + std::to_string(focused.window.value())
-                        + (focused.foreground_already_changed ? " os_synced=1" : " os_synced=0")
+                    "window={} os_synced={}",
+                    focused.window.value(),
+                    focused.foreground_already_changed ? 1 : 0
                 );
                 if(!window_is_in_active_workspace(focused.window))
                 {
-                    platform::focus_trace("ctrl.focus_event", "skip=cross_workspace");
+                    YUCCA_TRACEF("ctrl.focus_event", "skip=cross_workspace");
                     remember_cross_workspace_focus(focused.window);
                     return {};
                 }
@@ -72,18 +73,18 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 // redundant event so the loop cannot start.
                 if(m_layout.focused_window() == focused.window)
                 {
-                    platform::focus_trace("ctrl.focus_event", "skip=already_focused");
+                    YUCCA_TRACEF("ctrl.focus_event", "skip=already_focused");
                     return {};
                 }
                 if(!m_layout.focus_window(focused.window))
                 {
-                    platform::focus_trace("ctrl.focus_event", "skip=layout_rejected");
+                    YUCCA_TRACEF("ctrl.focus_event", "skip=layout_rejected");
                     return {};
                 }
                 auto applied = apply_current_layout();
                 if(!applied)
                 {
-                    platform::focus_trace("ctrl.focus_event", "skip=apply_failed");
+                    YUCCA_TRACEF("ctrl.focus_event", "skip=apply_failed");
                     return applied;
                 }
                 // The hook-driven path (`EVENT_SYSTEM_FOREGROUND`)
@@ -99,12 +100,13 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 // tab.
                 if(focused.foreground_already_changed)
                 {
-                    platform::focus_trace("ctrl.focus_event", "skip=os_already_focused");
+                    YUCCA_TRACEF("ctrl.focus_event", "skip=os_already_focused");
                     return {};
                 }
-                platform::focus_trace(
+                YUCCA_TRACEF(
                     "ctrl.focus_event",
-                    "call_backend_focus window=" + std::to_string(focused.window.value())
+                    "call_backend_focus window={}",
+                    focused.window.value()
                 );
                 static_cast<void>(m_backend.focus_window(focused.window));
                 return {};
@@ -153,10 +155,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::WindowMaximizedChangedEvent& maximized) -> Result
             {
-                platform::focus_trace(
+                YUCCA_TRACEF(
                     "ctrl.max_changed",
-                    "id=" + std::to_string(maximized.window.value())
-                        + " max=" + (maximized.maximized ? "1" : "0")
+                    "id={} max={}",
+                    maximized.window.value(),
+                    maximized.maximized ? 1 : 0
                 );
                 // OS maximize signals (chrome button, SC_MAXIMIZE,
                 // Win+Up) all funnel through IsZoomed and arrive
@@ -182,7 +185,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             {
                 if(workspace.name.empty())
                 {
-                    platform::focus_trace("ctrl.ws_activated.skip_empty");
+                    YUCCA_TRACE("ctrl.ws_activated.skip_empty");
                     return {};
                 }
                 if(m_layout.active_workspace() == workspace.name)
@@ -200,9 +203,10 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     // re-validation so any drifted window is snapped
                     // back to its tile rect before the user sees the
                     // workspace return.
-                    platform::focus_trace(
+                    YUCCA_TRACEF(
                         "ctrl.ws_activated.same_name_force_apply",
-                        "ws=" + workspace.name
+                        "ws={}",
+                        workspace.name
                     );
                     apply_pending_focus_for_active_workspace();
                     auto applied = apply_current_layout(true);
@@ -222,9 +226,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     focus_active_window();
                     return applied;
                 }
-                platform::focus_trace(
+                YUCCA_TRACEF(
                     "ctrl.ws_activated.switch",
-                    "from=" + std::string{m_layout.active_workspace()} + " to=" + workspace.name
+                    "from={} to={}",
+                    m_layout.active_workspace(),
+                    workspace.name
                 );
                 auto effects = m_layout.apply_command(
                     core::WorkspaceCommand{
@@ -257,7 +263,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             },
             [&](const core::HotkeyPressedEvent& hotkey) -> Result
             {
-                platform::focus_trace("ctrl.hotkey", hotkey.binding);
+                YUCCA_TRACEF("ctrl.hotkey", "{}", hotkey.binding);
                 sync_foreground_focus(hotkey.foreground_window);
                 const auto command =
                     detail::command_for_binding(m_config.bindings, m_current_mode, hotkey.binding);

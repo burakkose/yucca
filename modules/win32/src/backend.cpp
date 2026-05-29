@@ -961,10 +961,7 @@ struct Win32Backend::Impl final
                     // the Chromium renderer-prime so the renderer keeps
                     // pace with the HWND geometry.
                     external_fullscreen_acceptance_blocked.insert(placement.window.value());
-                    yucca::platform::focus_trace(
-                        "fs.block.insert",
-                        "id=" + std::to_string(placement.window.value())
-                    );
+                    YUCCA_TRACEF("fs.block.insert", "id={}", placement.window.value());
                     arm_fullscreen_defense_timer();
                     reevaluate_pump_for_id = placement.window.value();
                 }
@@ -976,9 +973,10 @@ struct Win32Backend::Impl final
                     // block so future external attempts on this window
                     // are evaluated on their merits.
                     external_fullscreen_acceptance_blocked.erase(placement.window.value());
-                    yucca::platform::focus_trace(
+                    YUCCA_TRACEF(
                         "fs.block.erase_engine_refullscreen",
-                        "id=" + std::to_string(placement.window.value())
+                        "id={}",
+                        placement.window.value()
                     );
                     reevaluate_pump_for_id = placement.window.value();
                 }
@@ -1302,10 +1300,7 @@ struct Win32Backend::Impl final
                 }
                 auto& counter = consecutive_external_fullscreen_observations[id->value()];
                 ++counter;
-                yucca::platform::focus_trace(
-                    "fs.snapback.covers",
-                    "id=" + std::to_string(id->value()) + " counter=" + std::to_string(counter)
-                );
+                YUCCA_TRACEF("fs.snapback.covers", "id={} counter={}", id->value(), counter);
                 if(counter >= external_fullscreen_acceptance_threshold)
                 {
                     // Foreground gating: only accept the foreign
@@ -1325,20 +1320,18 @@ struct Win32Backend::Impl final
                     // the defense timer absorbs the cadence.
                     if(!is_foreground_managed_id(id->value()))
                     {
-                        yucca::platform::focus_trace(
+                        YUCCA_TRACEF(
                             "fs.snapback.accept_gated_background",
-                            "id=" + std::to_string(id->value())
-                                + " counter=" + std::to_string(counter)
+                            "id={} counter={}",
+                            id->value(),
+                            counter
                         );
                         counter = 0;
                         // Fall through to snap_window_to_tile below.
                     }
                     else
                     {
-                        yucca::platform::focus_trace(
-                            "fs.snapback.accept",
-                            "id=" + std::to_string(id->value())
-                        );
+                        YUCCA_TRACEF("fs.snapback.accept", "id={}", id->value());
                         // Foreign process has resisted the snap-back too many
                         // times AND the window is foreground -- the user is
                         // actively driving the fullscreen state. Sync the
@@ -1366,10 +1359,7 @@ struct Win32Backend::Impl final
                 // increment the acceptance counter (the user has
                 // explicitly opted out of external fullscreen for
                 // this window).
-                yucca::platform::focus_trace(
-                    "fs.snapback.covers_blocked",
-                    "id=" + std::to_string(id->value())
-                );
+                YUCCA_TRACEF("fs.snapback.covers_blocked", "id={}", id->value());
             }
         }
         else
@@ -1469,31 +1459,28 @@ struct Win32Backend::Impl final
             // race vs cache stale vs wrong target rect vs visual-only).
             RECT after{};
             const BOOL got_after = GetWindowRect(window, &after);
-            std::array<char, 256> buf{};
-            std::snprintf(
-                buf.data(),
-                buf.size(),
-                "expected=[%ld,%ld %ldx%ld] actual_pre=[%ld,%ld %ldx%ld] "
-                "actual_post=[%ld,%ld %ldx%ld] zoomed=%d responsive=%d "
-                "chromium=%d swp_ok=%d",
-                static_cast<long>(target.left),
-                static_cast<long>(target.top),
-                static_cast<long>(width),
-                static_cast<long>(height),
-                static_cast<long>(raw_window.left),
-                static_cast<long>(raw_window.top),
-                static_cast<long>(raw_window.right - raw_window.left),
-                static_cast<long>(raw_window.bottom - raw_window.top),
-                got_after != FALSE ? static_cast<long>(after.left) : -1L,
-                got_after != FALSE ? static_cast<long>(after.top) : -1L,
-                got_after != FALSE ? static_cast<long>(after.right - after.left) : -1L,
-                got_after != FALSE ? static_cast<long>(after.bottom - after.top) : -1L,
+            YUCCA_TRACEF(
+                "fs.snap.swp",
+                "expected=[{},{} {}x{}] actual_pre=[{},{} {}x{}] "
+                "actual_post=[{},{} {}x{}] zoomed={} responsive={} "
+                "chromium={} swp_ok={}",
+                target.left,
+                target.top,
+                width,
+                height,
+                raw_window.left,
+                raw_window.top,
+                raw_window.right - raw_window.left,
+                raw_window.bottom - raw_window.top,
+                got_after != FALSE ? after.left : -1L,
+                got_after != FALSE ? after.top : -1L,
+                got_after != FALSE ? after.right - after.left : -1L,
+                got_after != FALSE ? after.bottom - after.top : -1L,
                 IsZoomed(window) != FALSE ? 1 : 0,
                 responsive ? 1 : 0,
                 chromium ? 1 : 0,
                 swp_ok != FALSE ? 1 : 0
             );
-            yucca::platform::focus_trace("fs.snap.swp", buf.data());
         }
         return true;
     }
@@ -1554,10 +1541,7 @@ struct Win32Backend::Impl final
             {
                 last_observed_native_workspace = *workspace;
                 pending_native_workspace_confirmation.reset();
-                yucca::platform::focus_trace(
-                    "bk.native_ws.pending_confirm_match",
-                    "ws=" + *workspace
-                );
+                YUCCA_TRACEF("bk.native_ws.pending_confirm_match", "ws={}", *workspace);
                 return std::nullopt;
             }
             if(SteadyClock::now() < pending_native_workspace_confirmation_until)
@@ -1574,7 +1558,7 @@ struct Win32Backend::Impl final
         const std::string previous = last_observed_native_workspace.value_or("<none>");
         last_observed_native_workspace = *workspace;
         virtual_desktops.note_native_workspace_event();
-        yucca::platform::focus_trace("bk.native_ws.emit", "from=" + previous + " to=" + *workspace);
+        YUCCA_TRACEF("bk.native_ws.emit", "from={} to={}", previous, *workspace);
         return core::Event{core::WorkspaceActivatedEvent{.name = *workspace}};
     }
 
@@ -1598,16 +1582,10 @@ struct Win32Backend::Impl final
             // Restore transition: no event needed because layout already
             // reflects the tiled state. The runtime would just re-apply
             // the same placements.
-            yucca::platform::focus_trace(
-                "fs.native_maximize.restore",
-                "id=" + std::to_string(id->value())
-            );
+            YUCCA_TRACEF("fs.native_maximize.restore", "id={}", id->value());
             return std::nullopt;
         }
-        yucca::platform::focus_trace(
-            "fs.native_maximize.zoom",
-            "id=" + std::to_string(id->value())
-        );
+        YUCCA_TRACEF("fs.native_maximize.zoom", "id={}", id->value());
         return core::Event{core::WindowMaximizedChangedEvent{
             .window = *id,
             .maximized = true,
@@ -1757,10 +1735,7 @@ struct Win32Backend::Impl final
                 // shows up as the daemon "queueing events and processing
                 // them in random bursts". Posting WM_NULL turns every
                 // enqueue into a self-contained wake.
-                yucca::platform::focus_trace(
-                    "pump.enqueue",
-                    std::string{"type="} + std::string{event_name}
-                );
+                YUCCA_TRACEF("pump.enqueue", "type={}", event_name);
                 wake_message_loop();
             }
             else if(is_reconcile)
@@ -1773,10 +1748,7 @@ struct Win32Backend::Impl final
             }
             else
             {
-                yucca::platform::focus_trace(
-                    "pump.enqueue",
-                    std::string{"queue_full=1 type="} + std::string{event_name}
-                );
+                YUCCA_TRACEF("pump.enqueue", "queue_full=1 type={}", event_name);
             }
             return pushed;
         }
@@ -1786,7 +1758,7 @@ struct Win32Backend::Impl final
             // unwind across the Win32 callback that ultimately calls
             // enqueue(). Drop the event so the WM stays alive; the next
             // reconcile will rediscover any windows we missed.
-            yucca::platform::focus_trace("pump.enqueue", "enqueue_failed_throw");
+            YUCCA_TRACEF("pump.enqueue", "enqueue_failed_throw");
             return false;
         }
     }
@@ -1802,10 +1774,7 @@ struct Win32Backend::Impl final
                 const BOOL posted = PostMessageW(window, WM_NULL, 0, 0);
                 if(posted == FALSE)
                 {
-                    yucca::platform::focus_trace(
-                        "pump.wake",
-                        "PostMessageW_failed=" + std::to_string(GetLastError())
-                    );
+                    YUCCA_TRACEF("pump.wake", "PostMessageW_failed={}", GetLastError());
                 }
             }
         }
@@ -1953,7 +1922,7 @@ struct Win32Backend::Impl final
                != 0)
             {
                 chromium_foreground_pump_active = true;
-                yucca::platform::focus_trace("fs.fgpump.arm", "id=" + std::to_string(target_id));
+                YUCCA_TRACEF("fs.fgpump.arm", "id={}", target_id);
             }
         }
         catch(...) // NOLINT(bugprone-empty-catch)
@@ -1983,7 +1952,7 @@ struct Win32Backend::Impl final
             chromium_foreground_pump_active = false;
             if(previous != 0)
             {
-                yucca::platform::focus_trace("fs.fgpump.disarm", "id=" + std::to_string(previous));
+                YUCCA_TRACEF("fs.fgpump.disarm", "id={}", previous);
             }
         }
         catch(...) // NOLINT(bugprone-empty-catch)
@@ -2252,15 +2221,18 @@ struct Win32Backend::Impl final
                 {
                     continue;
                 }
-                yucca::platform::focus_trace(
+                YUCCA_TRACEF(
                     "fs.defense.drift",
-                    "id=" + std::to_string(target.id) + " current=[" + std::to_string(current->x())
-                        + "," + std::to_string(current->y()) + " "
-                        + std::to_string(current->width()) + "x" + std::to_string(current->height())
-                        + "] expected=[" + std::to_string(target.expected.x()) + ","
-                        + std::to_string(target.expected.y()) + " "
-                        + std::to_string(target.expected.width()) + "x"
-                        + std::to_string(target.expected.height()) + "]"
+                    "id={} current=[{},{} {}x{}] expected=[{},{} {}x{}]",
+                    target.id,
+                    current->x(),
+                    current->y(),
+                    current->width(),
+                    current->height(),
+                    target.expected.x(),
+                    target.expected.y(),
+                    target.expected.width(),
+                    target.expected.height()
                 );
                 static_cast<void>(snap_window_to_tile(target.hwnd, target.expected));
             }
@@ -2343,10 +2315,10 @@ struct Win32Backend::Impl final
             }
             if(!window_thread_is_responsive(window))
             {
-                yucca::platform::focus_trace(
+                YUCCA_TRACEF(
                     "fs.reprime.skip",
-                    std::string{"reason=hung hwnd="}
-                        + std::to_string(reinterpret_cast<std::uintptr_t>(window))
+                    "reason=hung hwnd={}",
+                    static_cast<const void*>(window)
                 );
                 return false;
             }
@@ -2359,19 +2331,16 @@ struct Win32Backend::Impl final
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
             const BOOL swp_ok =
                 SetWindowPos(window, nullptr, target.left, target.top, width, height, flags);
-            std::array<char, 192> buf{};
-            std::snprintf(
-                buf.data(),
-                buf.size(),
-                "hwnd=%p target=[%ld,%ld %ldx%ld] swp_ok=%d",
-                static_cast<void*>(window),
-                static_cast<long>(target.left),
-                static_cast<long>(target.top),
-                static_cast<long>(width),
-                static_cast<long>(height),
+            YUCCA_TRACEF(
+                "fs.reprime.swp",
+                "hwnd={} target=[{},{} {}x{}] swp_ok={}",
+                static_cast<const void*>(window),
+                target.left,
+                target.top,
+                width,
+                height,
                 swp_ok != FALSE ? 1 : 0
             );
-            yucca::platform::focus_trace("fs.reprime.swp", buf.data());
             return swp_ok != FALSE;
         }
         catch(...)
@@ -2462,7 +2431,7 @@ struct Win32Backend::Impl final
                 target.bottom += raw_window.bottom - frame->bottom;
             }
         }
-        yucca::platform::focus_trace("fs.reprime.start", "id=" + std::to_string(id));
+        YUCCA_TRACEF("fs.reprime.start", "id={}", id);
         return force_chromium_compositor_resync(hwnd, target);
     }
 
@@ -2664,7 +2633,7 @@ struct Win32Backend::Impl final
             {
                 if(IsIconic(window) != FALSE)
                 {
-                    yucca::platform::focus_trace("hook.fg", "skip=iconic");
+                    YUCCA_TRACEF("hook.fg", "skip=iconic");
                     return;
                 }
                 const auto new_id = self->id_for_window(window);
@@ -2737,15 +2706,12 @@ struct Win32Backend::Impl final
                 }
                 if(new_id)
                 {
-                    std::array<char, 128> buf{};
-                    std::snprintf(
-                        buf.data(),
-                        buf.size(),
-                        "hwnd=%p id=%llu",
-                        static_cast<void*>(window),
-                        static_cast<unsigned long long>(new_id->value())
+                    YUCCA_TRACEF(
+                        "hook.fg.enqueue",
+                        "hwnd={} id={}",
+                        static_cast<const void*>(window),
+                        new_id->value()
                     );
-                    yucca::platform::focus_trace("hook.fg.enqueue", buf.data());
                     static_cast<void>(self->enqueue(
                         core::WindowFocusedEvent{
                             .window = *new_id,
@@ -2762,10 +2728,11 @@ struct Win32Backend::Impl final
                 }
                 else
                 {
-                    std::array<char, 64> buf{};
-                    std::snprintf(buf.data(), buf.size(), "hwnd=%p", static_cast<void*>(window));
-                    yucca::platform::focus_trace("hook.fg", "skip=unknown_id");
-                    yucca::platform::focus_trace("hook.fg", buf.data());
+                    YUCCA_TRACEF(
+                        "hook.fg",
+                        "skip=unknown_id hwnd={}",
+                        static_cast<const void*>(window)
+                    );
                 }
                 return;
             }
@@ -3231,48 +3198,34 @@ std::expected<std::vector<core::Event>, platform::BackendError> Win32Backend::po
 {
     if(auto events = m_impl->drain_events(); !events.empty())
     {
-        yucca::platform::focus_trace("pump.drain.early", "n=" + std::to_string(events.size()));
+        YUCCA_TRACEF("pump.drain.early", "n={}", events.size());
         return events;
     }
 
-    yucca::platform::focus_trace("pump.getmsg.enter");
+    YUCCA_TRACE("pump.getmsg.enter");
     MSG message{};
     const BOOL result = GetMessageW(&message, nullptr, 0, 0);
     if(result == -1)
     {
-        yucca::platform::focus_trace("pump.getmsg.exit", "result=-1");
+        YUCCA_TRACEF("pump.getmsg.exit", "result=-1");
         return std::unexpected{
             make_error(core::ErrorCode::invalid_argument, last_error_message("GetMessage failed"))
         };
     }
     if(result == 0)
     {
-        yucca::platform::focus_trace("pump.getmsg.exit", "result=0_exit");
+        YUCCA_TRACEF("pump.getmsg.exit", "result=0_exit");
         return std::vector<core::Event>{core::ExitRequestedEvent{}};
     }
 
-    yucca::platform::focus_trace(
-        "pump.getmsg.exit",
-        "msg=0x" +
-            [](UINT raw)
-            {
-                constexpr const char* hex_digits = "0123456789abcdef";
-                std::string out;
-                out.reserve(8);
-                for(int shift = 28; shift >= 0; shift -= 4)
-                {
-                    out.push_back(hex_digits[(raw >> shift) & 0xF]);
-                }
-                return out;
-            }(message.message)
-    );
+    YUCCA_TRACEF("pump.getmsg.exit", "msg=0x{:08x}", message.message);
     TranslateMessage(&message);
     DispatchMessageW(&message);
-    yucca::platform::focus_trace("pump.dispatch.done");
+    YUCCA_TRACE("pump.dispatch.done");
     auto drained = m_impl->drain_events();
     if(!drained.empty())
     {
-        yucca::platform::focus_trace("pump.drain.post", "n=" + std::to_string(drained.size()));
+        YUCCA_TRACEF("pump.drain.post", "n={}", drained.size());
     }
     return drained;
 }
@@ -3281,25 +3234,25 @@ std::expected<platform::WorkspaceSyncReport, platform::BackendError> Win32Backen
     std::span<const platform::WorkspaceDesktopSnapshot> workspaces
 )
 {
-    yucca::platform::focus_trace("bk.sync_workspaces.enter");
+    YUCCA_TRACE("bk.sync_workspaces.enter");
     auto result = m_impl->sync_workspace_desktops(workspaces);
-    yucca::platform::focus_trace("bk.sync_workspaces.exit");
+    YUCCA_TRACE("bk.sync_workspaces.exit");
     return result;
 }
 
 std::expected<std::optional<std::string>, platform::BackendError> Win32Backend::
     current_native_workspace(std::span<const platform::WorkspaceDesktopSnapshot> workspaces)
 {
-    yucca::platform::focus_trace("bk.current_native_workspace.enter");
+    YUCCA_TRACE("bk.current_native_workspace.enter");
     auto result = m_impl->virtual_desktops.ensure_and_resolve_current_workspace(workspaces);
-    yucca::platform::focus_trace("bk.current_native_workspace.exit");
+    YUCCA_TRACE("bk.current_native_workspace.exit");
     return result;
 }
 
 std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Win32Backend::
     apply_layout(std::span<const core::Placement> placements, platform::LayoutApplyOptions options)
 {
-    yucca::platform::focus_trace("bk.apply_layout.enter", "n=" + std::to_string(placements.size()));
+    YUCCA_TRACEF("bk.apply_layout.enter", "n={}", placements.size());
     struct ApplyExitTrace
     {
         ApplyExitTrace() = default;
@@ -3309,7 +3262,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
         ApplyExitTrace& operator=(ApplyExitTrace&&) = delete;
         ~ApplyExitTrace()
         {
-            yucca::platform::focus_trace("bk.apply_layout.exit");
+            YUCCA_TRACE("bk.apply_layout.exit");
         }
     };
     const ApplyExitTrace apply_exit_trace;
@@ -3478,10 +3431,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             // after, the SetWindowPos target would be off by the
             // title-bar height (we'd subtract the original chrome
             // insets that no longer exist).
-            yucca::platform::focus_trace(
-                "bk.apply_layout.prepare",
-                "id=" + std::to_string(placement.window.value())
-            );
+            YUCCA_TRACEF("bk.apply_layout.prepare", "id={}", placement.window.value());
             static_cast<void>(m_impl->enforce_chrome(
                 window->native_handle(),
                 placement.window,
@@ -3490,10 +3440,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             ));
             const auto prepared =
                 window->prepare_visible_placement(placement.rectangle, placement.focused);
-            yucca::platform::focus_trace(
-                "bk.apply_layout.prepare_done",
-                "id=" + std::to_string(placement.window.value())
-            );
+            YUCCA_TRACEF("bk.apply_layout.prepare_done", "id={}", placement.window.value());
             if(!prepared.prepared)
             {
                 results[index] = platform::PlacementResult{
@@ -3599,26 +3546,17 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
     if(deferred_positions != nullptr)
     {
-        yucca::platform::focus_trace(
-            "bk.apply_layout.enddwp_call",
-            "n=" + std::to_string(deferred.size())
-        );
+        YUCCA_TRACEF("bk.apply_layout.enddwp_call", "n={}", deferred.size());
     }
     if(deferred_positions != nullptr && EndDeferWindowPos(deferred_positions) == FALSE)
     {
         deferred_error = last_error_message("EndDeferWindowPos failed");
     }
-    yucca::platform::focus_trace(
-        "bk.apply_layout.enddwp_done",
-        "n=" + std::to_string(deferred.size())
-    );
+    YUCCA_TRACEF("bk.apply_layout.enddwp_done", "n={}", deferred.size());
 
     for(const auto& item : deferred)
     {
-        yucca::platform::focus_trace(
-            "bk.apply_layout.show_after",
-            "id=" + std::to_string(item.placement.window.value())
-        );
+        YUCCA_TRACEF("bk.apply_layout.show_after", "id={}", item.placement.window.value());
         PlacementAttempt attempt{
             .applied = false,
             .message = deferred_error,
@@ -3709,10 +3647,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
                    last_it != m_impl->chromium_compositor_resync_dedupe.end()
                    && now - last_it->second < apply_layout_resync_dedupe)
                 {
-                    yucca::platform::focus_trace(
-                        "fs.reprime.apply_skip",
-                        "id=" + std::to_string(id) + " reason=unchanged_dedupe"
-                    );
+                    YUCCA_TRACEF("fs.reprime.apply_skip", "id={} reason=unchanged_dedupe", id);
                     continue;
                 }
             }
@@ -3797,11 +3732,11 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
 std::expected<void, platform::BackendError> Win32Backend::focus_window(core::WindowId window)
 {
-    yucca::platform::focus_trace("bk.focus_window.enter", "id=" + std::to_string(window.value()));
+    YUCCA_TRACEF("bk.focus_window.enter", "id={}", window.value());
     const auto native = m_impl->windows.resolve(window);
     if(!native)
     {
-        yucca::platform::focus_trace("bk.focus_window.exit", "result=unknown_window");
+        YUCCA_TRACEF("bk.focus_window.exit", "result=unknown_window");
         return std::unexpected{
             make_error(core::ErrorCode::unknown_window, "native window no longer exists")
         };
@@ -3826,7 +3761,7 @@ std::expected<void, platform::BackendError> Win32Backend::focus_window(core::Win
     const auto previous_id = m_impl->id_for_window(previous_fg);
 
     auto result = native->focus();
-    yucca::platform::focus_trace("bk.focus_window.exit", result ? "ok=1" : "ok=0");
+    YUCCA_TRACEF("bk.focus_window.exit", "ok={}", result ? 1 : 0);
     if(result && previous_id && previous_id->value() != window.value())
     {
         static_cast<void>(m_impl->maybe_resync_chromium_compositor(

@@ -420,7 +420,7 @@ public:
     {
         if(!valid_for_action())
         {
-            yucca::platform::focus_trace("nw.focus", "skip=invalid_for_action");
+            YUCCA_TRACEF("nw.focus", "skip=invalid_for_action");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -428,12 +428,12 @@ public:
 
         if(IsIconic(m_window) != FALSE)
         {
-            yucca::platform::focus_trace("nw.focus", "restore_iconic");
+            YUCCA_TRACEF("nw.focus", "restore_iconic");
             ShowWindow(m_window, SW_RESTORE);
         }
         if(!valid_for_action())
         {
-            yucca::platform::focus_trace("nw.focus", "skip=invalid_after_restore");
+            YUCCA_TRACEF("nw.focus", "skip=invalid_after_restore");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -446,11 +446,9 @@ public:
             foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
 
         {
-            std::array<char, 160> buf{};
-            std::snprintf(
-                buf.data(),
-                buf.size(),
-                "target=%p fg=%p fg_root=%p fg_owner=%p",
+            YUCCA_TRACEF(
+                "nw.focus.entry",
+                "target={} fg={} fg_root={} fg_owner={}",
                 static_cast<void*>(m_window),
                 static_cast<void*>(foreground),
                 static_cast<void*>(
@@ -460,7 +458,6 @@ public:
                     foreground == nullptr ? nullptr : GetAncestor(foreground, GA_ROOTOWNER)
                 )
             );
-            yucca::platform::focus_trace("nw.focus.entry", buf.data());
         }
 
         // Echo suppression: if the OS already considers this window the
@@ -495,7 +492,7 @@ public:
         if(foreground == m_window || GetAncestor(foreground, GA_ROOT) == m_window
            || GetAncestor(foreground, GA_ROOTOWNER) == m_window)
         {
-            yucca::platform::focus_trace("nw.focus", "skip=ancestor_guard");
+            YUCCA_TRACEF("nw.focus", "skip=ancestor_guard");
             return {};
         }
 
@@ -503,7 +500,7 @@ public:
         const ScopedThreadInput foreground_attach{current_thread, foreground_thread};
         if(!valid_for_action())
         {
-            yucca::platform::focus_trace("nw.focus", "skip=invalid_after_attach");
+            YUCCA_TRACEF("nw.focus", "skip=invalid_after_attach");
             return std::unexpected{
                 make_error(core::ErrorCode::unknown_window, "native window no longer exists")
             };
@@ -532,16 +529,13 @@ public:
         SetFocus(m_window);
         const BOOL set_result = SetForegroundWindow(m_window);
         {
-            std::array<char, 96> buf{};
-            std::snprintf(
-                buf.data(),
-                buf.size(),
-                "target=%p result=%d new_fg=%p",
+            YUCCA_TRACEF(
+                "nw.focus.setfg",
+                "target={} result={} new_fg={}",
                 static_cast<void*>(m_window),
                 static_cast<int>(set_result),
                 static_cast<void*>(GetForegroundWindow())
             );
-            yucca::platform::focus_trace("nw.focus.setfg", buf.data());
         }
         if(set_result == FALSE)
         {

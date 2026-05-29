@@ -137,7 +137,7 @@ LowLevelKeyboardHook::LowLevelKeyboardHook(KeyboardHookTable& table, HookEventSi
         throw std::runtime_error{error};
     }
 
-    yucca::platform::focus_trace("hook.kbd", "installed");
+    YUCCA_TRACEF("hook.kbd", "installed");
 }
 
 LowLevelKeyboardHook::~LowLevelKeyboardHook()
@@ -173,7 +173,7 @@ bool LowLevelKeyboardHook::is_chord_auto_repeat(UINT virtual_key) noexcept
         // across the Win32 hook ABI. Treat the chord as "first press"
         // so the binding still fires; we lose only the auto-repeat
         // suppression for this key until the table recovers.
-        yucca::platform::focus_trace("hook.kbd", "auto_repeat_bookkeeping_failed");
+        YUCCA_TRACEF("hook.kbd", "auto_repeat_bookkeeping_failed");
         return false;
     }
 }

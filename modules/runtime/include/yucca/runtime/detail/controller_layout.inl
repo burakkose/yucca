@@ -35,7 +35,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
     bool sync_workspaces
 )
 {
-    platform::focus_trace("ctrl.apply.start", sync_workspaces ? "sync_ws=1" : "sync_ws=0");
+    YUCCA_TRACEF("ctrl.apply.start", "sync_ws={}", sync_workspaces ? 1 : 0);
     struct ApplyExitTrace
     {
         ApplyExitTrace() = default;
@@ -45,7 +45,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
         ApplyExitTrace& operator=(ApplyExitTrace&&) = delete;
         ~ApplyExitTrace()
         {
-            platform::focus_trace("ctrl.apply.end");
+            YUCCA_TRACE("ctrl.apply.end");
         }
     };
     const ApplyExitTrace apply_exit_trace;
@@ -66,7 +66,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
             // relocate it.
             const auto previous_assignments =
                 window_workspace_assignments(m_synced_workspace_snapshot);
-            platform::focus_trace("ctrl.apply.sync_ws.call");
+            YUCCA_TRACE("ctrl.apply.sync_ws.call");
             if(auto synced = m_backend.sync_workspaces(workspace_desktops); !synced)
             {
                 m_workspace_sync_dirty = true;
@@ -112,9 +112,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
         return {};
     }
 
-    platform::focus_trace(
+    YUCCA_TRACEF(
         "ctrl.apply.layout_call",
-        "n=" + std::to_string(m_cached_placements.size()) + " force=" + (force_layout ? "1" : "0")
+        "n={} force={}",
+        m_cached_placements.size(),
+        force_layout ? 1 : 0
     );
     auto results = m_backend.apply_layout(
         m_cached_placements,
@@ -123,7 +125,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
             .focus_border_color = m_layout.options().focused_border_color,
         }
     );
-    platform::focus_trace("ctrl.apply.layout_returned");
+    YUCCA_TRACE("ctrl.apply.layout_returned");
     if(!results)
     {
         return std::unexpected{detail::make_error(

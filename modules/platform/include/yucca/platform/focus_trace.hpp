@@ -1,33 +1,128 @@
 #pragma once
 
 /// @file
-/// Opt-in focus-path diagnostic trace.
+/// Two-stage zero-cost diagnostic trace for focus, foreground, and
+/// fullscreen debugging.
 ///
-/// All trace points are no-ops unless the environment variable
-/// `YUCCA_FOCUS_TRACE` is set when the daemon starts. When set, every
-/// `focus_trace()` call appends one timestamped line to the file path
-/// given by the env var (or to `%TEMP%\\yucca-focus.log` if the value
-/// is `"1"` or empty). The file is opened on the first call, locked
-/// per write, and line-buffered so traces survive a daemon crash.
+/// Call sites use the `YUCCA_TRACE` / `YUCCA_TRACEF` macros. Cost is
+/// controlled by two independent layers:
 ///
-/// This is a deliberately heavy hammer: tracing is exhaustive and
-/// allocates per call. It exists solely to debug focus-loop and
-/// foreground-storm regressions. Do not leave it on in production.
+/// * **Compile-time gate.** When the preprocessor symbol
+///   `YUCCA_FOCUS_TRACE` is defined to `0` (CMake option
+///   `YUCCA_ENABLE_FOCUS_TRACE=OFF`), both macros expand to a
+///   discarded `void` expression. Format arguments are never
+///   evaluated; nothing is linked in. True zero cost.
+/// * **Runtime gate.** When compile-time-enabled, each macro performs
+///   a single relaxed atomic load and branches on the result with
+///   `[[unlikely]]`. The runtime switch is set by
+///   `focus_trace_init()` from the `YUCCA_FOCUS_TRACE` environment
+///   variable. If the env var is unset, the cost per site is one
+///   relaxed load and one mispredicted-once branch: no formatting,
+///   no allocation, no virtual dispatch.
+///
+/// `YUCCA_TRACEF` uses `std::format` with a `std::format_string` for
+/// compile-time placeholder checking, and formats into a 512-byte
+/// stack buffer to avoid heap allocation on the slow path as well.
+
+#ifndef YUCCA_FOCUS_TRACE
+    #define YUCCA_FOCUS_TRACE 1
+#endif
 
 #include <string_view>
+
+#if YUCCA_FOCUS_TRACE
+    #include <array>
+    #include <atomic>
+    #include <cstddef>
+    #include <format>
+    #include <iterator>
+    #include <utility>
+#endif
 
 namespace yucca::platform
 {
 
-/// Append a tagged trace line. The two strings are joined by ": ".
-/// Both arguments are copied into a `std::string` for formatting,
-/// so callers may pass temporaries.
-void focus_trace(std::string_view tag, std::string_view detail) noexcept;
+/// Read `YUCCA_FOCUS_TRACE` from the environment and, if set, open
+/// the trace sink. The first call wins; subsequent calls are no-ops.
+/// Must be called before any thread can emit traces. When the
+/// compile-time gate is off this function is an empty stub.
+void focus_trace_init() noexcept;
 
-/// Convenience overload for a single message.
-inline void focus_trace(std::string_view tag) noexcept
+#if YUCCA_FOCUS_TRACE
+
+namespace detail
 {
-    focus_trace(tag, {});
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+extern std::atomic<bool> focus_trace_runtime_enabled;
+
+/// Internal sink writer. Do not call from outside the macros: it
+/// assumes the runtime gate has already been checked.
+void focus_trace_emit(std::string_view tag, std::string_view detail) noexcept;
+
+template<class... Args>
+void focus_trace_emit_fmt(
+    std::string_view tag,
+    std::format_string<Args...> fmt,
+    Args&&... args
+) noexcept
+{
+    constexpr std::size_t buffer_size = 512;
+    try
+    {
+        std::array<char, buffer_size> buffer{};
+        const auto result =
+            std::format_to_n(buffer.data(), buffer_size - 1, fmt, std::forward<Args>(args)...);
+        const auto length =
+            static_cast<std::size_t>(std::distance(buffer.data(), static_cast<char*>(result.out)));
+        focus_trace_emit(tag, std::string_view{buffer.data(), length});
+    }
+    catch(...) // NOLINT(bugprone-empty-catch)
+    {
+        // Trace must never escape; format failures are silently dropped.
+    }
 }
+
+} // namespace detail
+
+[[nodiscard]] inline bool focus_trace_enabled() noexcept
+{
+    return detail::focus_trace_runtime_enabled.load(std::memory_order_relaxed);
+}
+
+    // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
+    #define YUCCA_TRACE(tag)                                                                       \
+        do                                                                                         \
+        {                                                                                          \
+            if(::yucca::platform::focus_trace_enabled()) [[unlikely]]                              \
+            {                                                                                      \
+                ::yucca::platform::detail::focus_trace_emit((tag), ::std::string_view{});          \
+            }                                                                                      \
+        } while(false)
+
+    // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
+    #define YUCCA_TRACEF(tag, fmt, ...)                                                            \
+        do                                                                                         \
+        {                                                                                          \
+            if(::yucca::platform::focus_trace_enabled()) [[unlikely]]                              \
+            {                                                                                      \
+                ::yucca::platform::detail::focus_trace_emit_fmt(                                   \
+                    (tag),                                                                         \
+                    (fmt)__VA_OPT__(, ) __VA_ARGS__                                                \
+                );                                                                                 \
+            }                                                                                      \
+        } while(false)
+
+#else // YUCCA_FOCUS_TRACE == 0
+
+[[nodiscard]] constexpr bool focus_trace_enabled() noexcept
+{
+    return false;
+}
+
+    #define YUCCA_TRACE(tag) (static_cast<void>(0))
+    #define YUCCA_TRACEF(tag, fmt, ...) (static_cast<void>(0))
+
+#endif
 
 } // namespace yucca::platform
