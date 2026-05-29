@@ -2,6 +2,7 @@
 
 #include "yucca/core/error.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -9,7 +10,6 @@
 #include <ios>
 #include <iterator>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <sstream>
 #include <string>

@@ -3,6 +3,7 @@
 #include "yucca/core/event.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <mutex>
 #include <utility>

@@ -23,7 +23,7 @@
 #include "yucca/platform/backend.hpp"
 #include "yucca/platform/focus_trace.hpp"
 
-#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -446,10 +446,10 @@ public:
             foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
 
         {
-            char buf[160];
+            std::array<char, 160> buf{};
             std::snprintf(
-                buf,
-                sizeof(buf),
+                buf.data(),
+                buf.size(),
                 "target=%p fg=%p fg_root=%p fg_owner=%p",
                 static_cast<void*>(m_window),
                 static_cast<void*>(foreground),
@@ -460,7 +460,7 @@ public:
                     foreground == nullptr ? nullptr : GetAncestor(foreground, GA_ROOTOWNER)
                 )
             );
-            yucca::platform::focus_trace("nw.focus.entry", buf);
+            yucca::platform::focus_trace("nw.focus.entry", buf.data());
         }
 
         // Echo suppression: if the OS already considers this window the
@@ -532,16 +532,16 @@ public:
         SetFocus(m_window);
         const BOOL set_result = SetForegroundWindow(m_window);
         {
-            char buf[96];
+            std::array<char, 96> buf{};
             std::snprintf(
-                buf,
-                sizeof(buf),
+                buf.data(),
+                buf.size(),
                 "target=%p result=%d new_fg=%p",
                 static_cast<void*>(m_window),
                 static_cast<int>(set_result),
                 static_cast<void*>(GetForegroundWindow())
             );
-            yucca::platform::focus_trace("nw.focus.setfg", buf);
+            yucca::platform::focus_trace("nw.focus.setfg", buf.data());
         }
         if(set_result == FALSE)
         {

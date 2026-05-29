@@ -9,11 +9,14 @@
 #include <expected>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "event_queue.hpp"
+#include "kernel_handle.hpp"
 #include "string_utils.hpp"
 #include "yucca/ipc/ipc.hpp"
 #include <errhandlingapi.h>

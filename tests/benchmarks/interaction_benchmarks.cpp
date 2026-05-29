@@ -25,9 +25,9 @@
 
 #include "yucca/runtime/controller.hpp"
 
-#if defined(_WIN32)
+#ifdef _WIN32
 // clang-format off
-#include <windows.h>
+#include <processthreadsapi.h>
 #include <psapi.h>
 // clang-format on
 #endif
@@ -117,7 +117,7 @@ void print_result(const BenchmarkResult& result)
 
 void report_peak_memory()
 {
-#if defined(_WIN32)
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX counters{};
     if(GetProcessMemoryInfo(
            GetCurrentProcess(),

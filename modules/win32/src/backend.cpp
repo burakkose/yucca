@@ -2,7 +2,11 @@
 
 #ifdef _WIN32
 
-    #include "yucca/core/command.hpp"
+    #include "yucca/core/classification.hpp"
+    #include "yucca/core/error.hpp"
+    #include "yucca/core/event.hpp"
+    #include "yucca/core/types.hpp"
+    #include "yucca/platform/backend.hpp"
     #include "yucca/platform/focus_trace.hpp"
 
     #include <algorithm>
@@ -11,24 +15,27 @@
     #include <cassert>
     #include <cctype>
     #include <chrono>
+    #include <cstddef>
     #include <cstdint>
+    #include <cstdio>
     #include <cwctype>
+    #include <exception>
     #include <expected>
+    #include <memory>
     #include <mutex>
     #include <optional>
     #include <print>
-    #include <ranges>
     #include <span>
     #include <stdexcept>
     #include <string>
     #include <string_view>
-    #include <thread>
+    #include <type_traits>
     #include <unordered_map>
     #include <unordered_set>
     #include <utility>
+    #include <variant>
     #include <vector>
 
-    #include "com.hpp"
     #include "command_pipe_server.hpp"
     #include "error.hpp"
     #include "event_queue.hpp"
@@ -48,7 +55,6 @@
     #include "thread_affinity.hpp"
     #include "virtual_desktop.hpp"
     #include "win_event_subscription.hpp"
-    #include "yucca/ipc/ipc.hpp"
     #include <dwmapi.h>
     #include <objbase.h>
     #include <oleacc.h>
@@ -154,69 +160,76 @@ constexpr int flash_supervision_ms = 750;
 
 [[nodiscard]] std::string_view event_type_name(const core::Event& event) noexcept
 {
-    return std::visit(
-        []<typename T>(const T&) -> std::string_view
-        {
-            using Bare = std::remove_cvref_t<T>;
-            if constexpr(std::is_same_v<Bare, core::WindowDiscoveredEvent>)
+    try
+    {
+        return std::visit(
+            []<typename T>(const T&) -> std::string_view
             {
-                return "WindowDiscovered";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowDestroyedEvent>)
-            {
-                return "WindowDestroyed";
-            }
-            else if constexpr(std::is_same_v<Bare, core::HotkeyPressedEvent>)
-            {
-                return "HotkeyPressed";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowFocusedEvent>)
-            {
-                return "WindowFocused";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowDragCompletedEvent>)
-            {
-                return "WindowDragCompleted";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowResizeCompletedEvent>)
-            {
-                return "WindowResizeCompleted";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowMinimizedChangedEvent>)
-            {
-                return "WindowMinimizedChanged";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WindowMaximizedChangedEvent>)
-            {
-                return "WindowMaximizedChanged";
-            }
-            else if constexpr(std::is_same_v<Bare, core::WorkspaceActivatedEvent>)
-            {
-                return "WorkspaceActivated";
-            }
-            else if constexpr(std::is_same_v<Bare, core::CommandReceivedEvent>)
-            {
-                return "CommandReceived";
-            }
-            else if constexpr(std::is_same_v<Bare, core::ReconcileRequestedEvent>)
-            {
-                return "ReconcileRequested";
-            }
-            else if constexpr(std::is_same_v<Bare, core::LayoutReapplyRequestedEvent>)
-            {
-                return "LayoutReapplyRequested";
-            }
-            else if constexpr(std::is_same_v<Bare, core::ExitRequestedEvent>)
-            {
-                return "ExitRequested";
-            }
-            else
-            {
-                return "Unknown";
-            }
-        },
-        event
-    );
+                using Bare = std::remove_cvref_t<T>;
+                if constexpr(std::is_same_v<Bare, core::WindowDiscoveredEvent>)
+                {
+                    return "WindowDiscovered";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowDestroyedEvent>)
+                {
+                    return "WindowDestroyed";
+                }
+                else if constexpr(std::is_same_v<Bare, core::HotkeyPressedEvent>)
+                {
+                    return "HotkeyPressed";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowFocusedEvent>)
+                {
+                    return "WindowFocused";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowDragCompletedEvent>)
+                {
+                    return "WindowDragCompleted";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowResizeCompletedEvent>)
+                {
+                    return "WindowResizeCompleted";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowMinimizedChangedEvent>)
+                {
+                    return "WindowMinimizedChanged";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WindowMaximizedChangedEvent>)
+                {
+                    return "WindowMaximizedChanged";
+                }
+                else if constexpr(std::is_same_v<Bare, core::WorkspaceActivatedEvent>)
+                {
+                    return "WorkspaceActivated";
+                }
+                else if constexpr(std::is_same_v<Bare, core::CommandReceivedEvent>)
+                {
+                    return "CommandReceived";
+                }
+                else if constexpr(std::is_same_v<Bare, core::ReconcileRequestedEvent>)
+                {
+                    return "ReconcileRequested";
+                }
+                else if constexpr(std::is_same_v<Bare, core::LayoutReapplyRequestedEvent>)
+                {
+                    return "LayoutReapplyRequested";
+                }
+                else if constexpr(std::is_same_v<Bare, core::ExitRequestedEvent>)
+                {
+                    return "ExitRequested";
+                }
+                else
+                {
+                    return "Unknown";
+                }
+            },
+            event
+        );
+    }
+    catch(...)
+    {
+        return "Unknown";
+    }
 }
 
 using SteadyClock = std::chrono::steady_clock;
@@ -1393,7 +1406,7 @@ struct Win32Backend::Impl final
     /// Returns `true` iff `SetWindowPos` was issued (false on
     /// degenerate width / height — usually a transient window-
     /// destruction race).
-    [[nodiscard]] bool snap_window_to_tile(HWND window, const core::Rect& expected_rect)
+    [[nodiscard]] static bool snap_window_to_tile(HWND window, const core::Rect& expected_rect)
     {
         RECT target = rect_to_win32(expected_rect);
         RECT raw_window{};
@@ -1456,10 +1469,10 @@ struct Win32Backend::Impl final
             // race vs cache stale vs wrong target rect vs visual-only).
             RECT after{};
             const BOOL got_after = GetWindowRect(window, &after);
-            char buf[256];
+            std::array<char, 256> buf{};
             std::snprintf(
-                buf,
-                sizeof(buf),
+                buf.data(),
+                buf.size(),
                 "expected=[%ld,%ld %ldx%ld] actual_pre=[%ld,%ld %ldx%ld] "
                 "actual_post=[%ld,%ld %ldx%ld] zoomed=%d responsive=%d "
                 "chromium=%d swp_ok=%d",
@@ -1480,7 +1493,7 @@ struct Win32Backend::Impl final
                 chromium ? 1 : 0,
                 swp_ok != FALSE ? 1 : 0
             );
-            yucca::platform::focus_trace("fs.snap.swp", buf);
+            yucca::platform::focus_trace("fs.snap.swp", buf.data());
         }
         return true;
     }
@@ -1727,59 +1740,80 @@ struct Win32Backend::Impl final
 
     bool enqueue(core::Event event) noexcept
     {
-        const bool is_reconcile = std::holds_alternative<core::ReconcileRequestedEvent>(event);
-        const std::string_view event_name = event_type_name(event);
-        const bool pushed = event_queue.try_push(std::move(event));
-        if(pushed)
+        try
         {
-            // Wake the message pump so `poll_events` returns promptly
-            // with the freshly-pushed event. WinEvent callbacks
-            // (`EVENT_SYSTEM_FOREGROUND`, minimize/destroy) run inside
-            // `GetMessage` but do NOT cause it to return on their own;
-            // without an explicit wake, enqueued events sit in the
-            // queue until the OS happens to post a real window message
-            // (hotkey, timer, mouse, ...) to unblock the pump. That
-            // shows up as the daemon "queueing events and processing
-            // them in random bursts". Posting WM_NULL turns every
-            // enqueue into a self-contained wake.
-            yucca::platform::focus_trace(
-                "pump.enqueue",
-                std::string{"type="} + std::string{event_name}
-            );
-            wake_message_loop();
+            const bool is_reconcile = std::holds_alternative<core::ReconcileRequestedEvent>(event);
+            const std::string_view event_name = event_type_name(event);
+            const bool pushed = event_queue.try_push(std::move(event));
+            if(pushed)
+            {
+                // Wake the message pump so `poll_events` returns promptly
+                // with the freshly-pushed event. WinEvent callbacks
+                // (`EVENT_SYSTEM_FOREGROUND`, minimize/destroy) run inside
+                // `GetMessage` but do NOT cause it to return on their own;
+                // without an explicit wake, enqueued events sit in the
+                // queue until the OS happens to post a real window message
+                // (hotkey, timer, mouse, ...) to unblock the pump. That
+                // shows up as the daemon "queueing events and processing
+                // them in random bursts". Posting WM_NULL turns every
+                // enqueue into a self-contained wake.
+                yucca::platform::focus_trace(
+                    "pump.enqueue",
+                    std::string{"type="} + std::string{event_name}
+                );
+                wake_message_loop();
+            }
+            else if(is_reconcile)
+            {
+                // Coalesced — a reconcile is already in flight, no wake needed.
+                // EVENT_OBJECT_CREATE alone can fire >10 Hz on a busy desktop;
+                // this branch is the hot path while a browser, IDE, or chat
+                // client churns popups, so the trace is deliberately omitted
+                // to avoid drowning the focus log.
+            }
+            else
+            {
+                yucca::platform::focus_trace(
+                    "pump.enqueue",
+                    std::string{"queue_full=1 type="} + std::string{event_name}
+                );
+            }
+            return pushed;
         }
-        else if(is_reconcile)
+        catch(...)
         {
-            // Coalesced — a reconcile is already in flight, no wake needed.
-            // EVENT_OBJECT_CREATE alone can fire >10 Hz on a busy desktop;
-            // this branch is the hot path while a browser, IDE, or chat
-            // client churns popups, so the trace is deliberately omitted
-            // to avoid drowning the focus log.
+            // Allocation failure in the trace string or queue must not
+            // unwind across the Win32 callback that ultimately calls
+            // enqueue(). Drop the event so the WM stays alive; the next
+            // reconcile will rediscover any windows we missed.
+            yucca::platform::focus_trace("pump.enqueue", "enqueue_failed_throw");
+            return false;
         }
-        else
-        {
-            yucca::platform::focus_trace(
-                "pump.enqueue",
-                std::string{"queue_full=1 type="} + std::string{event_name}
-            );
-        }
-        return pushed;
     }
 
     void wake_message_loop() const noexcept
     {
-        // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
-        const HWND window = message_window.native_handle();
-        if(window != nullptr)
+        try
         {
-            const BOOL posted = PostMessageW(window, WM_NULL, 0, 0);
-            if(posted == FALSE)
+            // NOLINTNEXTLINE(misc-misplaced-const) -- top-level const on opaque HWND pointer
+            const HWND window = message_window.native_handle();
+            if(window != nullptr)
             {
-                yucca::platform::focus_trace(
-                    "pump.wake",
-                    "PostMessageW_failed=" + std::to_string(GetLastError())
-                );
+                const BOOL posted = PostMessageW(window, WM_NULL, 0, 0);
+                if(posted == FALSE)
+                {
+                    yucca::platform::focus_trace(
+                        "pump.wake",
+                        "PostMessageW_failed=" + std::to_string(GetLastError())
+                    );
+                }
             }
+        }
+        catch(...) // NOLINT(bugprone-empty-catch)
+        {
+            // wake_message_loop must never throw across the Win32
+            // callback boundary; allocation failure in the diagnostic
+            // string is the only realistic source and is non-fatal.
         }
     }
 
@@ -1902,22 +1936,29 @@ struct Win32Backend::Impl final
     /// stored OUTSIDE the lock so the pump tick can read it lock-free.
     void arm_chromium_foreground_pump(std::uint64_t target_id) noexcept
     {
-        chromium_foreground_pump_target.store(target_id, std::memory_order_release);
-        const std::scoped_lock lock{chromium_foreground_pump_mutex};
-        if(chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+        try
         {
-            return;
+            chromium_foreground_pump_target.store(target_id, std::memory_order_release);
+            const std::scoped_lock lock{chromium_foreground_pump_mutex};
+            if(chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+            {
+                return;
+            }
+            if(SetTimer(
+                   message_window.native_handle(),
+                   chromium_foreground_pump_timer_id,
+                   chromium_foreground_pump_interval_ms,
+                   nullptr
+               )
+               != 0)
+            {
+                chromium_foreground_pump_active = true;
+                yucca::platform::focus_trace("fs.fgpump.arm", "id=" + std::to_string(target_id));
+            }
         }
-        if(SetTimer(
-               message_window.native_handle(),
-               chromium_foreground_pump_timer_id,
-               chromium_foreground_pump_interval_ms,
-               nullptr
-           )
-           != 0)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
-            chromium_foreground_pump_active = true;
-            yucca::platform::focus_trace("fs.fgpump.arm", "id=" + std::to_string(target_id));
+            // Allocation failure in the trace string is non-fatal.
         }
     }
 
@@ -1927,20 +1968,27 @@ struct Win32Backend::Impl final
     /// its next validation check.
     void disarm_chromium_foreground_pump() noexcept
     {
-        const auto previous =
-            chromium_foreground_pump_target.exchange(0, std::memory_order_acq_rel);
-        const std::scoped_lock lock{chromium_foreground_pump_mutex};
-        if(!chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+        try
         {
-            return;
+            const auto previous =
+                chromium_foreground_pump_target.exchange(0, std::memory_order_acq_rel);
+            const std::scoped_lock lock{chromium_foreground_pump_mutex};
+            if(!chromium_foreground_pump_active || message_window.native_handle() == nullptr)
+            {
+                return;
+            }
+            static_cast<void>(
+                KillTimer(message_window.native_handle(), chromium_foreground_pump_timer_id)
+            );
+            chromium_foreground_pump_active = false;
+            if(previous != 0)
+            {
+                yucca::platform::focus_trace("fs.fgpump.disarm", "id=" + std::to_string(previous));
+            }
         }
-        static_cast<void>(
-            KillTimer(message_window.native_handle(), chromium_foreground_pump_timer_id)
-        );
-        chromium_foreground_pump_active = false;
-        if(previous != 0)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
-            yucca::platform::focus_trace("fs.fgpump.disarm", "id=" + std::to_string(previous));
+            // Allocation failure in the trace string is non-fatal.
         }
     }
 
@@ -1957,28 +2005,31 @@ struct Win32Backend::Impl final
     /// focused browser).
     void reevaluate_chromium_foreground_pump_for_id(std::uint64_t id) noexcept
     {
-        bool qualifies = false;
         try
         {
-            const std::scoped_lock lock{placement_mutex};
-            qualifies = chromium_external_fullscreen_observed.contains(id)
-                     && external_fullscreen_acceptance_blocked.contains(id);
-        }
-        catch(...)
-        {
-            return;
-        }
-        if(qualifies)
-        {
-            if(is_foreground_managed_id(id))
+            bool qualifies = false;
             {
-                arm_chromium_foreground_pump(id);
+                const std::scoped_lock lock{placement_mutex};
+                qualifies = chromium_external_fullscreen_observed.contains(id)
+                         && external_fullscreen_acceptance_blocked.contains(id);
             }
-            return;
+            if(qualifies)
+            {
+                if(is_foreground_managed_id(id))
+                {
+                    arm_chromium_foreground_pump(id);
+                }
+                return;
+            }
+            if(chromium_foreground_pump_target.load(std::memory_order_acquire) == id)
+            {
+                disarm_chromium_foreground_pump();
+            }
         }
-        if(chromium_foreground_pump_target.load(std::memory_order_acquire) == id)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
-            disarm_chromium_foreground_pump();
+            // Snapshot failed; skip and let the next foreground event
+            // re-trigger evaluation.
         }
     }
 
@@ -2007,41 +2058,44 @@ struct Win32Backend::Impl final
     /// transitions and could undo an engine-fullscreen pivot.
     void pump_chromium_foreground() noexcept
     {
-        if(apply_layout_in_progress.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        const auto id = chromium_foreground_pump_target.load(std::memory_order_acquire);
-        if(id == 0)
-        {
-            disarm_chromium_foreground_pump();
-            return;
-        }
-        if(!is_foreground_managed_id(id))
-        {
-            disarm_chromium_foreground_pump();
-            return;
-        }
-        bool still_blocked = false;
         try
         {
-            const std::scoped_lock lock{placement_mutex};
-            still_blocked = chromium_external_fullscreen_observed.contains(id)
-                         && external_fullscreen_acceptance_blocked.contains(id);
+            if(apply_layout_in_progress.load(std::memory_order_acquire))
+            {
+                return;
+            }
+            const auto id = chromium_foreground_pump_target.load(std::memory_order_acquire);
+            if(id == 0)
+            {
+                disarm_chromium_foreground_pump();
+                return;
+            }
+            if(!is_foreground_managed_id(id))
+            {
+                disarm_chromium_foreground_pump();
+                return;
+            }
+            bool still_blocked = false;
+            {
+                const std::scoped_lock lock{placement_mutex};
+                still_blocked = chromium_external_fullscreen_observed.contains(id)
+                             && external_fullscreen_acceptance_blocked.contains(id);
+            }
+            if(!still_blocked)
+            {
+                disarm_chromium_foreground_pump();
+                return;
+            }
+            static_cast<void>(maybe_resync_chromium_compositor(
+                id,
+                std::chrono::milliseconds{chromium_foreground_pump_interval_ms / 2}
+            ));
         }
-        catch(...)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
-            return;
+            // Snapshot or resync failure. Tick is best-effort; the
+            // next WM_TIMER will retry.
         }
-        if(!still_blocked)
-        {
-            disarm_chromium_foreground_pump();
-            return;
-        }
-        static_cast<void>(maybe_resync_chromium_compositor(
-            id,
-            std::chrono::milliseconds{chromium_foreground_pump_interval_ms / 2}
-        ));
     }
 
     /// Reports whether the current foreground HWND, walked up
@@ -2107,120 +2161,128 @@ struct Win32Backend::Impl final
     /// the window's workspace was hidden.
     void pump_fullscreen_defense() noexcept
     {
-        struct DefenseTarget final
-        {
-            HWND hwnd;
-            std::uint64_t id;
-            core::Rect expected;
-        };
-        std::vector<DefenseTarget> targets;
         try
         {
-            const std::scoped_lock lock{placement_mutex};
-            const auto consider = [&](std::uint64_t id,
-                                      bool require_background) -> std::optional<DefenseTarget>
+            struct DefenseTarget final
             {
-                const auto expected_it = visible_placements.find(id);
-                if(expected_it == visible_placements.end())
-                {
-                    return std::nullopt;
-                }
-                const auto native = windows.resolve(core::WindowId{id});
-                if(!native)
-                {
-                    return std::nullopt;
-                }
-                // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
-                const HWND hwnd = native->native_handle();
-                if(hwnd == nullptr || active_move_size_windows.contains(hwnd))
-                {
-                    return std::nullopt;
-                }
-                if(require_background && is_foreground_managed_id(id))
-                {
-                    return std::nullopt;
-                }
-                return DefenseTarget{hwnd, id, expected_it->second};
+                HWND hwnd;
+                std::uint64_t id;
+                core::Rect expected;
             };
-            targets.reserve(
-                external_fullscreen_acceptance_blocked.size()
-                + chromium_external_fullscreen_observed.size()
-            );
-            for(const auto id : external_fullscreen_acceptance_blocked)
+            std::vector<DefenseTarget> targets;
+            try
             {
-                if(auto target = consider(id, false))
+                const std::scoped_lock lock{placement_mutex};
+                const auto consider = [&](std::uint64_t id,
+                                          bool require_background) -> std::optional<DefenseTarget>
                 {
-                    targets.push_back(*std::move(target));
+                    const auto expected_it = visible_placements.find(id);
+                    if(expected_it == visible_placements.end())
+                    {
+                        return std::nullopt;
+                    }
+                    const auto native = windows.resolve(core::WindowId{id});
+                    if(!native)
+                    {
+                        return std::nullopt;
+                    }
+                    // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+                    const HWND hwnd = native->native_handle();
+                    if(hwnd == nullptr || active_move_size_windows.contains(hwnd))
+                    {
+                        return std::nullopt;
+                    }
+                    if(require_background && is_foreground_managed_id(id))
+                    {
+                        return std::nullopt;
+                    }
+                    return DefenseTarget{.hwnd = hwnd, .id = id, .expected = expected_it->second};
+                };
+                targets.reserve(
+                    external_fullscreen_acceptance_blocked.size()
+                    + chromium_external_fullscreen_observed.size()
+                );
+                for(const auto id : external_fullscreen_acceptance_blocked)
+                {
+                    if(auto target = consider(id, false))
+                    {
+                        targets.push_back(*std::move(target));
+                    }
+                }
+                for(const auto id : chromium_external_fullscreen_observed)
+                {
+                    // Skip ids already covered by the blocked sweep so a
+                    // single window in both sets isn't snapped twice per
+                    // tick.
+                    if(external_fullscreen_acceptance_blocked.contains(id))
+                    {
+                        continue;
+                    }
+                    if(auto target = consider(id, true))
+                    {
+                        targets.push_back(*std::move(target));
+                    }
                 }
             }
-            for(const auto id : chromium_external_fullscreen_observed)
+            catch(...)
             {
-                // Skip ids already covered by the blocked sweep so a
-                // single window in both sets isn't snapped twice per
-                // tick.
-                if(external_fullscreen_acceptance_blocked.contains(id))
+                // Snapshot failed (allocation, mutex). Skip this tick;
+                // next tick will retry. Cheaper than letting the
+                // exception propagate out of a WM_TIMER handler.
+                return;
+            }
+            for(const auto& target : targets)
+            {
+                if(IsWindow(target.hwnd) == FALSE)
                 {
                     continue;
                 }
-                if(auto target = consider(id, true))
+                const auto current = visible_frame_rect(target.hwnd);
+                if(!current || *current == target.expected)
                 {
-                    targets.push_back(*std::move(target));
+                    continue;
                 }
+                // Only force-snap on GROW (the external-fullscreen
+                // signature). Match the gating used by
+                // try_snap_back_after_location_change so the defense
+                // path never disagrees with the event-driven path about
+                // when a drift is actionable.
+                if(current->width() <= target.expected.width()
+                   && current->height() <= target.expected.height())
+                {
+                    continue;
+                }
+                yucca::platform::focus_trace(
+                    "fs.defense.drift",
+                    "id=" + std::to_string(target.id) + " current=[" + std::to_string(current->x())
+                        + "," + std::to_string(current->y()) + " "
+                        + std::to_string(current->width()) + "x" + std::to_string(current->height())
+                        + "] expected=[" + std::to_string(target.expected.x()) + ","
+                        + std::to_string(target.expected.y()) + " "
+                        + std::to_string(target.expected.width()) + "x"
+                        + std::to_string(target.expected.height()) + "]"
+                );
+                static_cast<void>(snap_window_to_tile(target.hwnd, target.expected));
+            }
+            // Self-stop when the snapshot found zero defendable visible
+            // targets. Re-arm happens in `arm_fullscreen_defense_timer`
+            // (called from `remember_placement` for blocked-set inserts
+            // and from `try_snap_back_after_location_change` for new
+            // chromium-observed inserts) so a workspace that re-tiles a
+            // previously-observed window restarts the timer.
+            if(targets.empty() && fullscreen_defense_timer_active
+               && message_window.native_handle() != nullptr)
+            {
+                static_cast<void>(
+                    KillTimer(message_window.native_handle(), fullscreen_defense_timer_id)
+                );
+                fullscreen_defense_timer_active = false;
             }
         }
-        catch(...)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
-            // Snapshot failed (allocation, mutex). Skip this tick;
-            // next tick will retry. Cheaper than letting the
-            // exception propagate out of a WM_TIMER handler.
-            return;
-        }
-        for(const auto& target : targets)
-        {
-            if(IsWindow(target.hwnd) == FALSE)
-            {
-                continue;
-            }
-            const auto current = visible_frame_rect(target.hwnd);
-            if(!current || *current == target.expected)
-            {
-                continue;
-            }
-            // Only force-snap on GROW (the external-fullscreen
-            // signature). Match the gating used by
-            // try_snap_back_after_location_change so the defense
-            // path never disagrees with the event-driven path about
-            // when a drift is actionable.
-            if(current->width() <= target.expected.width()
-               && current->height() <= target.expected.height())
-            {
-                continue;
-            }
-            yucca::platform::focus_trace(
-                "fs.defense.drift",
-                "id=" + std::to_string(target.id) + " current=[" + std::to_string(current->x())
-                    + "," + std::to_string(current->y()) + " " + std::to_string(current->width())
-                    + "x" + std::to_string(current->height()) + "] expected=["
-                    + std::to_string(target.expected.x()) + ","
-                    + std::to_string(target.expected.y()) + " "
-                    + std::to_string(target.expected.width()) + "x"
-                    + std::to_string(target.expected.height()) + "]"
-            );
-            static_cast<void>(snap_window_to_tile(target.hwnd, target.expected));
-        }
-        // Self-stop when the snapshot found zero defendable visible
-        // targets. Re-arm happens in `arm_fullscreen_defense_timer`
-        // (called from `remember_placement` for blocked-set inserts
-        // and from `try_snap_back_after_location_change` for new
-        // chromium-observed inserts) so a workspace that re-tiles a
-        // previously-observed window restarts the timer.
-        if(targets.empty() && fullscreen_defense_timer_active
-           && message_window.native_handle() != nullptr)
-        {
-            static_cast<void>(
-                KillTimer(message_window.native_handle(), fullscreen_defense_timer_id)
-            );
-            fullscreen_defense_timer_active = false;
+            // Allocation in the diagnostic strings must not unwind out
+            // of WM_TIMER. Next tick will retry.
         }
     }
 
@@ -2265,50 +2327,59 @@ struct Win32Backend::Impl final
     /// `IsWindow` / `IsIconic` / `active_move_size_windows` gates --
     /// see `maybe_resync_chromium_compositor` for the canonical
     /// orchestration.
-    bool force_chromium_compositor_resync(HWND window, const RECT& target) noexcept
+    static bool force_chromium_compositor_resync(HWND window, const RECT& target) noexcept
     {
-        if(window == nullptr)
+        try
         {
-            return false;
-        }
-        const int width = target.right - target.left;
-        const int height = target.bottom - target.top;
-        if(width <= 0 || height <= 0)
-        {
-            return false;
-        }
-        if(!window_thread_is_responsive(window))
-        {
-            yucca::platform::focus_trace(
-                "fs.reprime.skip",
-                std::string{"reason=hung hwnd="}
-                    + std::to_string(reinterpret_cast<std::uintptr_t>(window))
+            if(window == nullptr)
+            {
+                return false;
+            }
+            const int width = target.right - target.left;
+            const int height = target.bottom - target.top;
+            if(width <= 0 || height <= 0)
+            {
+                return false;
+            }
+            if(!window_thread_is_responsive(window))
+            {
+                yucca::platform::focus_trace(
+                    "fs.reprime.skip",
+                    std::string{"reason=hung hwnd="}
+                        + std::to_string(reinterpret_cast<std::uintptr_t>(window))
+                );
+                return false;
+            }
+            if(!is_chromium_browser_top_level(window))
+            {
+                return false;
+            }
+            prime_chromium_size_propagation(window, target);
+            constexpr UINT flags =
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+            const BOOL swp_ok =
+                SetWindowPos(window, nullptr, target.left, target.top, width, height, flags);
+            std::array<char, 192> buf{};
+            std::snprintf(
+                buf.data(),
+                buf.size(),
+                "hwnd=%p target=[%ld,%ld %ldx%ld] swp_ok=%d",
+                static_cast<void*>(window),
+                static_cast<long>(target.left),
+                static_cast<long>(target.top),
+                static_cast<long>(width),
+                static_cast<long>(height),
+                swp_ok != FALSE ? 1 : 0
             );
-            return false;
+            yucca::platform::focus_trace("fs.reprime.swp", buf.data());
+            return swp_ok != FALSE;
         }
-        if(!is_chromium_browser_top_level(window))
+        catch(...)
         {
+            // Diagnostic string allocation must not unwind across the
+            // Win32 boundary.
             return false;
         }
-        prime_chromium_size_propagation(window, target);
-        constexpr UINT flags =
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
-        const BOOL swp_ok =
-            SetWindowPos(window, nullptr, target.left, target.top, width, height, flags);
-        char buf[192];
-        std::snprintf(
-            buf,
-            sizeof(buf),
-            "hwnd=%p target=[%ld,%ld %ldx%ld] swp_ok=%d",
-            static_cast<void*>(window),
-            static_cast<long>(target.left),
-            static_cast<long>(target.top),
-            static_cast<long>(width),
-            static_cast<long>(height),
-            swp_ok != FALSE ? 1 : 0
-        );
-        yucca::platform::focus_trace("fs.reprime.swp", buf);
-        return swp_ok != FALSE;
     }
 
     /// High-level orchestration around `force_chromium_compositor_resync`:
@@ -2398,14 +2469,16 @@ struct Win32Backend::Impl final
     static LRESULT CALLBACK
     window_proc(HWND window, UINT message, WPARAM word_param, LPARAM long_param)
     {
-        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- Win32 GWLP_USERDATA stores a
-        // user-supplied uintptr_t; the cast back to our `Impl*` is mandatory and
-        // matches the SetWindowLongPtrW call below.
+        // Win32 GWLP_USERDATA stores a user-supplied uintptr_t; the
+        // cast back to our `Impl*` is mandatory and matches the
+        // SetWindowLongPtrW call below.
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         if(message == WM_NCCREATE)
         {
-            // NOLINTNEXTLINE(performance-no-int-to-ptr) -- WM_NCCREATE delivers the
-            // CREATESTRUCTW pointer through `long_param` per the Win32 ABI.
+            // WM_NCCREATE delivers the CREATESTRUCTW pointer through
+            // `long_param` per the Win32 ABI.
+            // NOLINTNEXTLINE(performance-no-int-to-ptr)
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(long_param);
             self = static_cast<Impl*>(create->lpCreateParams);
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
@@ -2664,15 +2737,15 @@ struct Win32Backend::Impl final
                 }
                 if(new_id)
                 {
-                    char buf[128];
+                    std::array<char, 128> buf{};
                     std::snprintf(
-                        buf,
-                        sizeof(buf),
+                        buf.data(),
+                        buf.size(),
                         "hwnd=%p id=%llu",
                         static_cast<void*>(window),
                         static_cast<unsigned long long>(new_id->value())
                     );
-                    yucca::platform::focus_trace("hook.fg.enqueue", buf);
+                    yucca::platform::focus_trace("hook.fg.enqueue", buf.data());
                     static_cast<void>(self->enqueue(
                         core::WindowFocusedEvent{
                             .window = *new_id,
@@ -2689,10 +2762,10 @@ struct Win32Backend::Impl final
                 }
                 else
                 {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "hwnd=%p", static_cast<void*>(window));
+                    std::array<char, 64> buf{};
+                    std::snprintf(buf.data(), buf.size(), "hwnd=%p", static_cast<void*>(window));
                     yucca::platform::focus_trace("hook.fg", "skip=unknown_id");
-                    yucca::platform::focus_trace("hook.fg", buf);
+                    yucca::platform::focus_trace("hook.fg", buf.data());
                 }
                 return;
             }
@@ -2914,18 +2987,27 @@ struct Win32Backend::Impl final
 
     ~Impl()
     {
-        // Restore chrome BEFORE detaching from active_instance / shell
-        // hooks so the windows we touched return to their native
-        // titlebar/sizing frame as part of an orderly shutdown. The
-        // commandPipe.stop() teardown below can take a moment; doing
-        // chrome restoration first means the user sees windows return
-        // to normal even if pipe teardown stalls.
-        restore_all_chrome();
-        command_pipe.stop();
-        affinity.assert_current();
+        try
         {
-            const std::scoped_lock callback_lock{win_event_callback_mutex()};
-            active_instance().store(nullptr, std::memory_order_release);
+            // Restore chrome BEFORE detaching from active_instance / shell
+            // hooks so the windows we touched return to their native
+            // titlebar/sizing frame as part of an orderly shutdown. The
+            // commandPipe.stop() teardown below can take a moment; doing
+            // chrome restoration first means the user sees windows return
+            // to normal even if pipe teardown stalls.
+            restore_all_chrome();
+            command_pipe.stop();
+            affinity.assert_current();
+            {
+                const std::scoped_lock callback_lock{win_event_callback_mutex()};
+                active_instance().store(nullptr, std::memory_order_release);
+            }
+        }
+        catch(...) // NOLINT(bugprone-empty-catch)
+        {
+            // Destructors are implicitly noexcept; shutdown is
+            // best-effort and any failure here is logged downstream
+            // via focus_trace through the called helpers.
         }
     }
 
@@ -2962,9 +3044,10 @@ std::expected<std::vector<platform::NativeWindowSnapshot>, platform::BackendErro
 
     const auto callback = [](HWND window, LPARAM parameter) -> BOOL
     {
-        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- EnumWindows passes the user
-        // context through `parameter` (LPARAM); recovering the typed pointer is
-        // the documented enumerator-callback contract.
+        // EnumWindows passes the user context through `parameter`
+        // (LPARAM); recovering the typed pointer is the documented
+        // enumerator-callback contract.
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
         auto* state = reinterpret_cast<EnumerationContext*>(parameter);
         if(state->backend->is_backend_window(window))
         {
@@ -3053,9 +3136,10 @@ std::expected<std::vector<platform::MonitorSnapshot>, platform::BackendError> Wi
 
     const auto callback = [](HMONITOR monitor, HDC, LPRECT, LPARAM parameter) -> BOOL
     {
-        // NOLINTNEXTLINE(performance-no-int-to-ptr) -- EnumDisplayMonitors passes
-        // the user context through `parameter` (LPARAM); recovering the typed
-        // pointer is the documented enumerator-callback contract.
+        // EnumDisplayMonitors passes the user context through
+        // `parameter` (LPARAM); recovering the typed pointer is the
+        // documented enumerator-callback contract.
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
         auto* state = reinterpret_cast<MonitorContext*>(parameter);
         MONITORINFOEXW info{};
         info.cbSize = sizeof(MONITORINFOEXW);
@@ -3650,7 +3734,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
         {
             continue;
         }
-        static_cast<void>(m_impl->force_chromium_compositor_resync(hwnd, target));
+        static_cast<void>(Impl::force_chromium_compositor_resync(hwnd, target));
     }
 
     if(focused_rectangle)

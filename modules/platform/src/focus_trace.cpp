@@ -4,17 +4,29 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
 #include <filesystem>
 #include <mutex>
+#include <optional>
+#include <print>
 #include <string>
 #include <string_view>
 
-#if defined(_WIN32)
+#ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
     #define NOMINMAX
-    #include <share.h>
-    #include <windows.h>
+    // share.h declares _SH_DENYWR; stdio.h declares _fsopen. Both are
+    // Microsoft extensions whose canonical homes are the C headers, and
+    // <windows.h> arms the target-architecture macros that the SDK's
+    // processthreadsapi.h needs to resolve GetCurrentThreadId. Suppress
+    // include-cleaner on the support headers because the libc++ wrappers
+    // (<cstdio>) do not re-export _fsopen.
+    #include <share.h> // NOLINT(misc-include-cleaner)
+    // NOLINTNEXTLINE(modernize-deprecated-headers,misc-include-cleaner)
+    #include <stdio.h>
+    // <windows.h> arms the target-architecture macros for the SDK
+    // headers below and is the canonical home of GetCurrentThreadId
+    // on this toolchain configuration.
+    #include <windows.h> // NOLINT(misc-include-cleaner)
 #endif
 
 namespace yucca::platform
@@ -23,7 +35,11 @@ namespace yucca::platform
 namespace
 {
 
-constexpr std::string_view env_var_name = "YUCCA_FOCUS_TRACE";
+constexpr const char* env_var_name = "YUCCA_FOCUS_TRACE";
+#ifdef _WIN32
+constexpr const char* env_temp = "TEMP";
+constexpr const char* env_tmp = "TMP";
+#endif
 constexpr std::string_view default_filename = "yucca-focus.log";
 
 struct TraceSink final
@@ -31,6 +47,32 @@ struct TraceSink final
     std::FILE* file{nullptr};
     std::mutex mutex;
 };
+
+// Cross-platform thread-safe getenv wrapper. Returns std::nullopt when unset
+// or on allocation failure. The returned std::string is caller-owned so the
+// result stays valid even if a later environment mutation invalidates the
+// underlying buffer.
+//
+// Yucca never mutates the process environment after startup, so getenv is
+// effectively safe to call from multiple threads here; the suppression is
+// intentional and documented.
+std::optional<std::string> safe_getenv(const char* name) noexcept
+{
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    const char* value = std::getenv(name);
+    if(value == nullptr)
+    {
+        return std::nullopt;
+    }
+    try
+    {
+        return std::string{value};
+    }
+    catch(...)
+    {
+        return std::nullopt;
+    }
+}
 
 TraceSink* acquire_sink() noexcept
 {
@@ -40,51 +82,59 @@ TraceSink* acquire_sink() noexcept
     int expected = 0;
     if(state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel))
     {
-        const char* env = std::getenv(std::string{env_var_name}.c_str());
-        if(env == nullptr)
+        try
         {
-            state.store(3, std::memory_order_release);
-            return nullptr;
-        }
-
-        std::filesystem::path path;
-        const std::string_view value{env};
-        if(value.empty() || value == "1" || value == "true" || value == "TRUE")
-        {
-#if defined(_WIN32)
-            const char* temp = std::getenv("TEMP");
-            if(temp == nullptr)
+            const auto env = safe_getenv(env_var_name);
+            if(!env.has_value())
             {
-                temp = std::getenv("TMP");
+                state.store(3, std::memory_order_release);
+                return nullptr;
             }
-            path = (temp != nullptr) ? std::filesystem::path{temp} : std::filesystem::path{"."};
-            path /= default_filename;
-#else
-            path = std::filesystem::temp_directory_path() / default_filename;
-#endif
-        }
-        else
-        {
-            path = std::filesystem::path{value};
-        }
 
-        std::FILE* opened = nullptr;
-#if defined(_WIN32)
-        // _fsopen with _SH_DENYWR lets external readers (powershell,
-        // notepad, ...) tail the trace while the daemon writes.
-        opened = _fsopen(path.string().c_str(), "w", _SH_DENYWR);
+            std::filesystem::path path;
+            const std::string_view value{*env};
+            if(value.empty() || value == "1" || value == "true" || value == "TRUE")
+            {
+#ifdef _WIN32
+                auto temp = safe_getenv(env_temp);
+                if(!temp.has_value())
+                {
+                    temp = safe_getenv(env_tmp);
+                }
+                path = temp.has_value() ? std::filesystem::path{*temp} : std::filesystem::path{"."};
+                path /= default_filename;
 #else
-        opened = std::fopen(path.string().c_str(), "w");
+                path = std::filesystem::temp_directory_path() / default_filename;
 #endif
-        if(opened == nullptr)
+            }
+            else
+            {
+                path = std::filesystem::path{value};
+            }
+
+            std::FILE* opened = nullptr;
+#ifdef _WIN32
+            // _fsopen with _SH_DENYWR lets external readers (powershell,
+            // notepad, ...) tail the trace while the daemon writes.
+            opened = ::_fsopen(path.string().c_str(), "w", _SH_DENYWR);
+#else
+            opened = std::fopen(path.string().c_str(), "w");
+#endif
+            if(opened == nullptr)
+            {
+                state.store(3, std::memory_order_release);
+                return nullptr;
+            }
+            std::setvbuf(opened, nullptr, _IOLBF, 4096);
+            sink.file = opened;
+            state.store(2, std::memory_order_release);
+            return &sink;
+        }
+        catch(...)
         {
             state.store(3, std::memory_order_release);
             return nullptr;
         }
-        std::setvbuf(opened, nullptr, _IOLBF, 4096);
-        sink.file = opened;
-        state.store(2, std::memory_order_release);
-        return &sink;
     }
 
     while(true)
@@ -119,43 +169,38 @@ void focus_trace(std::string_view tag, std::string_view detail) noexcept
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(since_epoch).count();
         const auto millis =
             std::chrono::duration_cast<std::chrono::milliseconds>(since_epoch).count() % 1000;
-#if defined(_WIN32)
+#ifdef _WIN32
+        // GetCurrentThreadId is documented in <processthreadsapi.h>,
+        // pulled in transitively via <windows.h>; include-cleaner only
+        // sees the umbrella header.
+        // NOLINTNEXTLINE(misc-include-cleaner)
         const unsigned long thread_id = ::GetCurrentThreadId();
 #else
         const unsigned long thread_id = 0;
 #endif
-        std::lock_guard lock{sink->mutex};
+        const std::scoped_lock lock{sink->mutex};
         if(detail.empty())
         {
-            std::fprintf(
-                sink->file,
-                "[%lld.%03lld] [tid=%lu] %.*s\n",
-                static_cast<long long>(seconds),
-                static_cast<long long>(millis),
-                thread_id,
-                static_cast<int>(tag.size()),
-                tag.data()
-            );
+            std::println(sink->file, "[{}.{:03}] [tid={}] {}", seconds, millis, thread_id, tag);
         }
         else
         {
-            std::fprintf(
+            std::println(
                 sink->file,
-                "[%lld.%03lld] [tid=%lu] %.*s: %.*s\n",
-                static_cast<long long>(seconds),
-                static_cast<long long>(millis),
+                "[{}.{:03}] [tid={}] {}: {}",
+                seconds,
+                millis,
                 thread_id,
-                static_cast<int>(tag.size()),
-                tag.data(),
-                static_cast<int>(detail.size()),
-                detail.data()
+                tag,
+                detail
             );
         }
         std::fflush(sink->file);
     }
-    catch(...)
+    catch(...) // NOLINT(bugprone-empty-catch)
     {
-        // Trace must never throw out to the caller. Drop the line.
+        // Trace must never throw out to the caller. We cannot log via
+        // focus_trace itself (would recurse), so the line is dropped.
     }
 }
 

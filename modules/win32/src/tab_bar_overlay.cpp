@@ -1,11 +1,16 @@
 #include "tab_bar_overlay.hpp"
 
 #include "yucca/core/types.hpp"
+#include "yucca/platform/focus_trace.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -123,8 +128,8 @@ constexpr core::Color tab_bar_default_accent{
 [[nodiscard]] constexpr core::Color contrasting_text(core::Color background) noexcept
 {
     const auto luminance =
-        (static_cast<int>(background.red) * 299 + static_cast<int>(background.green) * 587
-         + static_cast<int>(background.blue) * 114)
+        ((static_cast<int>(background.red) * 299) + (static_cast<int>(background.green) * 587)
+         + (static_cast<int>(background.blue) * 114))
         / 1000;
     constexpr int light_threshold = 140;
     if(luminance >= light_threshold)
@@ -295,9 +300,21 @@ void TabBarOverlay::show(
         hide();
         return;
     }
-    m_info = info;
-    m_tab_windows.assign(tab_windows.begin(), tab_windows.end());
-    m_has_info = true;
+    try
+    {
+        m_info = info;
+        m_tab_windows.assign(tab_windows.begin(), tab_windows.end());
+        m_has_info = true;
+    }
+    catch(...)
+    {
+        // Allocation failure while caching the tab window list must not
+        // propagate across the Win32 boundary. Keep the previous bar
+        // contents and skip the resize/repaint so we do not show stale
+        // titles against a fresh geometry.
+        yucca::platform::focus_trace("tabbar", "show_state_alloc_failed");
+        return;
+    }
     SetWindowPos(
         m_window,
         HWND_TOPMOST,
@@ -466,7 +483,16 @@ void TabBarOverlay::dispatch_click(int x, int y) const noexcept
     {
         return;
     }
-    m_focus_callback(window_id);
+    try
+    {
+        m_focus_callback(window_id);
+    }
+    catch(...)
+    {
+        // The focus callback hops back into the runtime; any failure
+        // there must not unwind across the Win32 click handler.
+        yucca::platform::focus_trace("tabbar", "dispatch_click_failed");
+    }
 }
 
 HFONT TabBarOverlay::title_font() const noexcept
@@ -496,9 +522,10 @@ HFONT TabBarOverlay::title_font() const noexcept
         logfont.lfClipPrecision = CLIP_DEFAULT_PRECIS;
         logfont.lfQuality = CLEARTYPE_QUALITY;
         logfont.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
-        constexpr wchar_t face[] = L"Segoe UI";
-        static_assert(sizeof(face) <= sizeof(logfont.lfFaceName));
-        std::copy(std::begin(face), std::end(face), std::begin(logfont.lfFaceName));
+        constexpr std::array<wchar_t, 9>
+            face{L'S', L'e', L'g', L'o', L'e', L' ', L'U', L'I', L'\0'};
+        static_assert(face.size() <= sizeof(logfont.lfFaceName) / sizeof(wchar_t));
+        std::ranges::copy(face, std::begin(logfont.lfFaceName));
     }
     m_title_font = CreateFontIndirectW(&logfont);
     return m_title_font;
@@ -506,163 +533,176 @@ HFONT TabBarOverlay::title_font() const noexcept
 
 void TabBarOverlay::paint(HWND window, HDC dc_handle) const noexcept
 {
-    if(!m_has_info || m_info.count == 0)
+    try
     {
-        return;
-    }
-    RECT client{};
-    if(GetClientRect(window, &client) == FALSE)
-    {
-        return;
-    }
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
-    if(width <= 0 || height <= 0)
-    {
-        return;
-    }
-
-    // Resolve the four paint colours from the live system theme on
-    // every paint. Both queries (registry DWORD read for dark mode +
-    // DwmGetColorizationColor for the accent) are well under a
-    // microsecond, and the overlay only repaints when the engine
-    // changes the placement -- cheaper than maintaining a side cache
-    // we would also have to invalidate on WM_THEMECHANGED /
-    // WM_DWMCOLORIZATIONCOLORCHANGED.
-    const auto theme = resolve_theme();
-    auto* const idle_brush = CreateSolidBrush(to_colorref(theme.idle_fill));
-    auto* const focus_brush = CreateSolidBrush(to_colorref(theme.active_fill));
-    if(idle_brush == nullptr || focus_brush == nullptr)
-    {
-        if(idle_brush != nullptr)
-        {
-            DeleteObject(idle_brush);
-        }
-        if(focus_brush != nullptr)
-        {
-            DeleteObject(focus_brush);
-        }
-        return;
-    }
-    FillRect(dc_handle, &client, idle_brush);
-
-    // Establish text-rendering state once per paint: transparent
-    // background so segment fills show through; the system caption
-    // font; and a per-segment foreground colour that always contrasts
-    // with its segment fill.
-    HFONT const font = title_font();
-    HFONT const previous_font =
-        (font != nullptr) ? static_cast<HFONT>(SelectObject(dc_handle, font)) : nullptr;
-    const int previous_bk_mode = SetBkMode(dc_handle, TRANSPARENT);
-
-    constexpr int text_inset_px = 8;
-    constexpr UINT text_format =
-        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | DT_LEFT;
-
-    const auto draw_segment_label = [&](const RECT& segment, std::size_t tab_index, bool is_active)
-    {
-        if(tab_index >= m_tab_windows.size())
+        if(!m_has_info || m_info.count == 0)
         {
             return;
         }
-        HWND const tab_window = m_tab_windows[tab_index];
-        if(tab_window == nullptr)
+        RECT client{};
+        if(GetClientRect(window, &client) == FALSE)
         {
             return;
         }
-        const int length = GetWindowTextLengthW(tab_window);
-        if(length <= 0)
+        const int width = client.right - client.left;
+        const int height = client.bottom - client.top;
+        if(width <= 0 || height <= 0)
         {
             return;
         }
-        std::wstring title(static_cast<std::size_t>(length), L'\0');
-        const int copied = GetWindowTextW(tab_window, title.data(), length + 1);
-        if(copied <= 0)
-        {
-            return;
-        }
-        title.resize(static_cast<std::size_t>(copied));
-        RECT text_rect = segment;
-        text_rect.left += text_inset_px;
-        text_rect.right -= text_inset_px;
-        if(text_rect.right <= text_rect.left)
-        {
-            return;
-        }
-        SetTextColor(dc_handle, to_colorref(is_active ? theme.active_text : theme.idle_text));
-        DrawTextW(
-            dc_handle,
-            title.c_str(),
-            static_cast<int>(title.size()),
-            &text_rect,
-            text_format
-        );
-    };
 
-    const bool stacked = m_info.layout == core::ContainerLayout::stacked;
-    const int segments = m_info.count;
-    const int gaps = (segments > 1) ? (segments - 1) * tab_bar_segment_gap_px : 0;
-
-    if(stacked)
-    {
-        // Stacked: horizontal stripes piled vertically. Every row
-        // gets the full strip width which leaves room for the
-        // window title; the active row paints in `focus_brush` and
-        // the rest stay on the `idle_brush` background. Titles use
-        // the contrasting colour so they read on either fill.
-        const int total_height = std::max(0, height - gaps);
-        const int segment_height = std::max(tab_bar_segment_min_width_px, total_height / segments);
-        for(int index = 0; index < segments; ++index)
+        // Resolve the four paint colours from the live system theme on
+        // every paint. Both queries (registry DWORD read for dark mode +
+        // DwmGetColorizationColor for the accent) are well under a
+        // microsecond, and the overlay only repaints when the engine
+        // changes the placement -- cheaper than maintaining a side cache
+        // we would also have to invalidate on WM_THEMECHANGED /
+        // WM_DWMCOLORIZATIONCOLORCHANGED.
+        const auto theme = resolve_theme();
+        auto* const idle_brush = CreateSolidBrush(to_colorref(theme.idle_fill));
+        auto* const focus_brush = CreateSolidBrush(to_colorref(theme.active_fill));
+        if(idle_brush == nullptr || focus_brush == nullptr)
         {
-            const int top = static_cast<int>(index) * (segment_height + tab_bar_segment_gap_px);
-            const RECT row{
-                .left = client.left,
-                .top = client.top + top,
-                .right = client.right,
-                .bottom = client.top + top + segment_height,
-            };
-            const bool is_active = static_cast<std::uint16_t>(index) == m_info.active_index;
-            if(is_active)
+            if(idle_brush != nullptr)
             {
-                FillRect(dc_handle, &row, focus_brush);
+                DeleteObject(idle_brush);
             }
-            draw_segment_label(row, static_cast<std::size_t>(index), is_active);
-        }
-    }
-    else
-    {
-        // Tabbed: vertical segments side by side. Each tab gets an
-        // equal share of the strip width; the active one fills with
-        // focus colour, the rest sit on the idle background. Titles
-        // ellipsize when the per-tab width cannot fit the full
-        // text.
-        const int total_width = std::max(0, width - gaps);
-        const int segment_width = std::max(tab_bar_segment_min_width_px, total_width / segments);
-        for(int index = 0; index < segments; ++index)
-        {
-            const int left = static_cast<int>(index) * (segment_width + tab_bar_segment_gap_px);
-            const RECT segment{
-                .left = client.left + left,
-                .top = client.top,
-                .right = client.left + left + segment_width,
-                .bottom = client.bottom,
-            };
-            const bool is_active = static_cast<std::uint16_t>(index) == m_info.active_index;
-            if(is_active)
+            if(focus_brush != nullptr)
             {
-                FillRect(dc_handle, &segment, focus_brush);
+                DeleteObject(focus_brush);
             }
-            draw_segment_label(segment, static_cast<std::size_t>(index), is_active);
+            return;
         }
-    }
+        FillRect(dc_handle, &client, idle_brush);
 
-    SetBkMode(dc_handle, previous_bk_mode);
-    if(previous_font != nullptr)
-    {
-        SelectObject(dc_handle, previous_font);
+        // Establish text-rendering state once per paint: transparent
+        // background so segment fills show through; the system caption
+        // font; and a per-segment foreground colour that always contrasts
+        // with its segment fill.
+        HFONT font = title_font();
+        HFONT previous_font =
+            (font != nullptr) ? static_cast<HFONT>(SelectObject(dc_handle, font)) : nullptr;
+        const int previous_bk_mode = SetBkMode(dc_handle, TRANSPARENT);
+
+        constexpr int text_inset_px = 8;
+        constexpr UINT text_format =
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | DT_LEFT;
+
+        const auto draw_segment_label =
+            [&](const RECT& segment, std::size_t tab_index, bool is_active)
+        {
+            if(tab_index >= m_tab_windows.size())
+            {
+                return;
+            }
+            HWND tab_window = m_tab_windows[tab_index];
+            if(tab_window == nullptr)
+            {
+                return;
+            }
+            const int length = GetWindowTextLengthW(tab_window);
+            if(length <= 0)
+            {
+                return;
+            }
+            std::wstring title(static_cast<std::size_t>(length), L'\0');
+            const int copied = GetWindowTextW(tab_window, title.data(), length + 1);
+            if(copied <= 0)
+            {
+                return;
+            }
+            title.resize(static_cast<std::size_t>(copied));
+            RECT text_rect = segment;
+            text_rect.left += text_inset_px;
+            text_rect.right -= text_inset_px;
+            if(text_rect.right <= text_rect.left)
+            {
+                return;
+            }
+            SetTextColor(dc_handle, to_colorref(is_active ? theme.active_text : theme.idle_text));
+            DrawTextW(
+                dc_handle,
+                title.c_str(),
+                static_cast<int>(title.size()),
+                &text_rect,
+                text_format
+            );
+        };
+
+        const bool stacked = m_info.layout == core::ContainerLayout::stacked;
+        const int segments = m_info.count;
+        const int gaps = (segments > 1) ? (segments - 1) * tab_bar_segment_gap_px : 0;
+
+        if(stacked)
+        {
+            // Stacked: horizontal stripes piled vertically. Every row
+            // gets the full strip width which leaves room for the
+            // window title; the active row paints in `focus_brush` and
+            // the rest stay on the `idle_brush` background. Titles use
+            // the contrasting colour so they read on either fill.
+            const int total_height = std::max(0, height - gaps);
+            const int segment_height =
+                std::max(tab_bar_segment_min_width_px, total_height / segments);
+            for(int index = 0; index < segments; ++index)
+            {
+                const int top = index * (segment_height + tab_bar_segment_gap_px);
+                const RECT row{
+                    .left = client.left,
+                    .top = client.top + top,
+                    .right = client.right,
+                    .bottom = client.top + top + segment_height,
+                };
+                const bool is_active = static_cast<std::uint16_t>(index) == m_info.active_index;
+                if(is_active)
+                {
+                    FillRect(dc_handle, &row, focus_brush);
+                }
+                draw_segment_label(row, static_cast<std::size_t>(index), is_active);
+            }
+        }
+        else
+        {
+            // Tabbed: vertical segments side by side. Each tab gets an
+            // equal share of the strip width; the active one fills with
+            // focus colour, the rest sit on the idle background. Titles
+            // ellipsize when the per-tab width cannot fit the full
+            // text.
+            const int total_width = std::max(0, width - gaps);
+            const int segment_width =
+                std::max(tab_bar_segment_min_width_px, total_width / segments);
+            for(int index = 0; index < segments; ++index)
+            {
+                const int left = index * (segment_width + tab_bar_segment_gap_px);
+                const RECT segment{
+                    .left = client.left + left,
+                    .top = client.top,
+                    .right = client.left + left + segment_width,
+                    .bottom = client.bottom,
+                };
+                const bool is_active = static_cast<std::uint16_t>(index) == m_info.active_index;
+                if(is_active)
+                {
+                    FillRect(dc_handle, &segment, focus_brush);
+                }
+                draw_segment_label(segment, static_cast<std::size_t>(index), is_active);
+            }
+        }
+
+        SetBkMode(dc_handle, previous_bk_mode);
+        if(previous_font != nullptr)
+        {
+            SelectObject(dc_handle, previous_font);
+        }
+        DeleteObject(idle_brush);
+        DeleteObject(focus_brush);
     }
-    DeleteObject(idle_brush);
-    DeleteObject(focus_brush);
+    catch(...)
+    {
+        // Title-string allocation or DWM calls in the paint pipeline
+        // must not unwind across WM_PAINT. The window will be repainted
+        // on the next invalidation; drop this frame.
+        yucca::platform::focus_trace("tabbar", "paint_failed");
+    }
 }
 
 } // namespace yucca::win32::detail

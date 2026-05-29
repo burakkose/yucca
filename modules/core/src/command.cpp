@@ -68,7 +68,13 @@ namespace
     text = trim(text);
     while(!text.empty())
     {
-        const auto* const next_space = std::ranges::find_if(text, is_space);
+        // The deduced type of `next_space` is a raw `const char*` with
+        // libc++/libstdc++ where `string_view::iterator` is a pointer
+        // alias, but a non-pointer iterator class on toolchains that
+        // wrap the iterator. Both forms compile here; suppress the
+        // qualified-auto check so the variable name stays stable.
+        // NOLINTNEXTLINE(readability-qualified-auto)
+        const auto next_space = std::ranges::find_if(text, is_space);
         const auto token_size = static_cast<std::size_t>(std::distance(text.begin(), next_space));
         words.push_back(text.substr(0, token_size));
         text.remove_prefix(token_size);

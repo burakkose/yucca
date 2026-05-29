@@ -1,11 +1,15 @@
-#include "yucca/core/command.hpp"
 #include "yucca/core/types.hpp"
 
 #include <cstddef>
-#include <optional>
-#include <span>
-#include <utility>
-#include <vector>
+
+#ifndef _WIN32
+    #include "yucca/core/command.hpp"
+
+    #include <optional>
+    #include <span>
+    #include <utility>
+    #include <vector>
+#endif
 
 // Toolchain detection: the private-access tests below use a
 // `#define private public` trick to reach LayoutEngine internals

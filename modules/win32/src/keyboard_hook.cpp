@@ -3,6 +3,8 @@
 #include "yucca/platform/focus_trace.hpp"
 
 #include <atomic>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -85,7 +87,7 @@ UINT current_modifier_mask() noexcept
     // ("toggled since last call") because it is keyboard-LED state
     // (NumLock/CapsLock/ScrollLock) which has no bearing on chord
     // matching and is racy across processes.
-    constexpr SHORT down_bit = static_cast<SHORT>(0x8000);
+    constexpr auto down_bit = static_cast<SHORT>(0x8000);
     if((GetAsyncKeyState(VK_MENU) & down_bit) != 0)
     {
         mask |= MOD_ALT;
@@ -150,18 +152,30 @@ LowLevelKeyboardHook::~LowLevelKeyboardHook()
 
 bool LowLevelKeyboardHook::is_chord_auto_repeat(UINT virtual_key) noexcept
 {
-    auto existing = m_pressed_chord_keys.find(virtual_key);
-    if(existing == m_pressed_chord_keys.end())
+    try
     {
-        m_pressed_chord_keys.emplace(virtual_key, true);
+        auto existing = m_pressed_chord_keys.find(virtual_key);
+        if(existing == m_pressed_chord_keys.end())
+        {
+            m_pressed_chord_keys.emplace(virtual_key, true);
+            return false;
+        }
+        if(existing->second)
+        {
+            return true;
+        }
+        existing->second = true;
         return false;
     }
-    if(existing->second)
+    catch(...)
     {
-        return true;
+        // Allocation failure in the bookkeeping map must not propagate
+        // across the Win32 hook ABI. Treat the chord as "first press"
+        // so the binding still fires; we lose only the auto-repeat
+        // suppression for this key until the table recovers.
+        yucca::platform::focus_trace("hook.kbd", "auto_repeat_bookkeeping_failed");
+        return false;
     }
-    existing->second = true;
-    return false;
 }
 
 void LowLevelKeyboardHook::note_chord_key_up(UINT virtual_key) noexcept
@@ -189,8 +203,9 @@ LRESULT CALLBACK LowLevelKeyboardHook::hook_proc(int code, WPARAM w_param, LPARA
         return CallNextHookEx(nullptr, code, w_param, l_param);
     }
 
-    // NOLINTNEXTLINE(performance-no-int-to-ptr) -- documented Win32 hook
-    // contract: lParam is a `KBDLLHOOKSTRUCT*` for WH_KEYBOARD_LL hooks.
+    // Documented Win32 hook contract: lParam is a `KBDLLHOOKSTRUCT*`
+    // for WH_KEYBOARD_LL hooks.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
     const auto* event = reinterpret_cast<const KBDLLHOOKSTRUCT*>(l_param);
     if(event == nullptr)
     {
@@ -243,7 +258,7 @@ LRESULT CALLBACK LowLevelKeyboardHook::hook_proc(int code, WPARAM w_param, LPARA
     {
         self->m_sink(*chord);
     }
-    catch(...)
+    catch(...) // NOLINT(bugprone-empty-catch)
     {
         // The hook proc MUST NOT propagate exceptions: the Win32 ABI
         // does not unwind C++ exceptions across SetWindowsHookEx.

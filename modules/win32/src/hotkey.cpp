@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cwctype>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "string_utils.hpp"
