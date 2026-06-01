@@ -7,9 +7,9 @@
     #include <cstdio>
     #include <cstdlib>
     #include <filesystem>
+    #include <format>
     #include <mutex>
     #include <optional>
-    #include <print>
     #include <string>
     #include <string_view>
 
@@ -196,22 +196,18 @@ void emit(std::string_view tag, std::string_view detail_text) noexcept
         const unsigned long thread_id = 0;
     #endif
         const std::scoped_lock lock{s.mutex};
-        if(detail_text.empty())
-        {
-            std::println(s.file, "[{}.{:03}] [tid={}] {}", seconds, millis, thread_id, tag);
-        }
-        else
-        {
-            std::println(
-                s.file,
-                "[{}.{:03}] [tid={}] {}: {}",
-                seconds,
-                millis,
-                thread_id,
-                tag,
-                detail_text
-            );
-        }
+        const auto line =
+            detail_text.empty()
+                ? std::format("[{}.{:03}] [tid={}] {}\n", seconds, millis, thread_id, tag)
+                : std::format(
+                      "[{}.{:03}] [tid={}] {}: {}\n",
+                      seconds,
+                      millis,
+                      thread_id,
+                      tag,
+                      detail_text
+                  );
+        std::fwrite(line.data(), 1, line.size(), s.file);
         std::fflush(s.file);
     }
     catch(...) // NOLINT(bugprone-empty-catch)

@@ -6,18 +6,29 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      LLVM_VERSION: "22"
     steps:
       - uses: actions/checkout@v4
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-19 clang-tidy-19 clang-format-19
-      - name: Pin clang/clang-tidy to v19
+      - name: Install toolchain (GCC 13 + LLVM ${{ env.LLVM_VERSION }})
         run: |
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
-          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
-          sudo update-alternatives --install /usr/bin/clang-tidy clang-tidy /usr/bin/clang-tidy-19 100
-      - name: Configure
-        run: cmake --preset dev
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            ca-certificates wget gnupg lsb-release ninja-build g++-13
+          wget --tries=3 --retry-connrefused --waitretry=5 \
+            -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh ${LLVM_VERSION}
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-${LLVM_VERSION} clang-format-${LLVM_VERSION} clang-tidy-${LLVM_VERSION}
+          g++-13 --version
+          clang++-${LLVM_VERSION} --version
+          clang-format-${LLVM_VERSION} --version
+          clang-tidy-${LLVM_VERSION} --version
+      - name: Configure (dev / GCC 13)
+        run: cmake --fresh --preset dev -DCMAKE_CXX_COMPILER=g++-13
       - name: Build
         run: cmake --build --preset dev --parallel 2
       - name: Test
@@ -26,7 +37,8 @@ jobs:
         run: cmake --build --preset dev --target format-check
       - name: Analyze (clang-tidy)
         run: |
-          cmake --preset analyze
+          cmake --fresh --preset analyze \
+            -DCMAKE_CXX_COMPILER=clang++-${LLVM_VERSION}
           cmake --build --preset analyze --parallel 2
 
   windows:
