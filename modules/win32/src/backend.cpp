@@ -424,6 +424,10 @@ struct Win32Backend::Impl final
     std::unordered_set<std::uint64_t> first_placement_attempted;
     std::unordered_set<std::uint64_t> hidden_by_layout;
     std::unordered_set<std::uint64_t> hidden_by_virtual_desktop;
+    /// WindowIds whose `WS_EX_TOPMOST` was demoted while hidden in a
+    /// tabbed/stacked container; restored when the window becomes visible again.
+    /// Protected by `placement_mutex` and erased on `EVENT_OBJECT_DESTROY`.
+    std::unordered_set<std::uint64_t> demoted_topmost;
     std::unordered_map<HWND, core::Rect> active_move_size_windows;
     std::optional<std::string> last_observed_native_workspace;
     std::optional<std::string> pending_native_workspace_confirmation;
@@ -1005,6 +1009,40 @@ struct Win32Backend::Impl final
         applied_placements.insert_or_assign(placement.window.value(), placement);
         visible_placements.erase(placement.window.value());
         hidden_by_layout.erase(placement.window.value());
+    }
+
+    /// Demote/restore `WS_EX_TOPMOST` based on placement visibility, idempotent
+    /// across passes so a re-asserted topmost on a hidden tabbed sibling gets
+    /// re-demoted. Called from both the `already_applied` skip path and the
+    /// main visible/hidden branches in `apply_layout`.
+    void maintain_topmost(const core::Placement& placement, const NativeWindow& window)
+    {
+        if(is_hidden_by_virtual_desktop(placement.window))
+        {
+            return;
+        }
+        if(placement.minimized)
+        {
+            return;
+        }
+        if(placement.visible)
+        {
+            bool needs_restore = false;
+            {
+                const std::scoped_lock lock{placement_mutex};
+                needs_restore = demoted_topmost.erase(placement.window.value()) > 0;
+            }
+            if(needs_restore)
+            {
+                static_cast<void>(window.restore_topmost());
+            }
+            return;
+        }
+        if(window.demote_topmost_if_set())
+        {
+            const std::scoped_lock lock{placement_mutex};
+            demoted_topmost.insert(placement.window.value());
+        }
     }
 
     [[nodiscard]] bool already_applied(const core::Placement& placement)
@@ -2763,6 +2801,7 @@ struct Win32Backend::Impl final
                         self->first_placement_attempted.erase(id->value());
                         self->chromium_external_fullscreen_observed.erase(id->value());
                         self->chromium_compositor_resync_dedupe.erase(id->value());
+                        self->demoted_topmost.erase(id->value());
                     }
                     // Window is gone, so there's nothing left to
                     // restore. Drop the saved chrome bits silently;
@@ -3402,6 +3441,9 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             {
                 m_impl->remember_placement(placement, true);
             }
+            // Topmost demotion is not placement-equality state, so apps can
+            // re-assert WS_EX_TOPMOST without changing any placement field.
+            m_impl->maintain_topmost(placement, *window);
             if(placement.visible && placement.focused)
             {
                 // Same rationale as the deferred-apply path below: use
@@ -3425,6 +3467,9 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
         if(placement.visible)
         {
+            // Restore topmost before the deferred batch (which uses SWP_NOZORDER)
+            // so the window ends up at its rect AND topmost in one apply pass.
+            m_impl->maintain_topmost(placement, *window);
             // Enforce chrome BEFORE prepare_visible_placement so the
             // DWM extended-frame compensation that m_prepare*placement
             // performs reads the post-strip geometry. If we stripped
@@ -3474,6 +3519,7 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
         const auto attempt = window->apply_hidden(placement.minimized);
         m_impl->remember_placement(placement, attempt.applied);
+        m_impl->maintain_topmost(placement, *window);
         results[index] = platform::PlacementResult{
             .window = placement.window,
             .applied = attempt.applied,

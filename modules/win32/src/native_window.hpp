@@ -247,6 +247,55 @@ public:
         };
     }
 
+    /// Async-demote `WS_EX_TOPMOST` so a tabbed/stacked sibling stops occluding
+    /// the focused sibling at the shared rect; no-op when not currently topmost.
+    /// Returns true when the SetWindowPos call was successfully posted.
+    [[nodiscard]] bool demote_topmost_if_set() const noexcept
+    {
+        if(!valid_for_action())
+        {
+            return false;
+        }
+        const LONG_PTR ex_style = GetWindowLongPtrW(m_window, GWL_EXSTYLE);
+        if((ex_style & WS_EX_TOPMOST) == 0)
+        {
+            return false;
+        }
+        const BOOL ok = SetWindowPos(
+            m_window,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING
+                | SWP_ASYNCWINDOWPOS
+        );
+        return ok != FALSE;
+    }
+
+    /// Async-restore `WS_EX_TOPMOST` after a prior `demote_topmost_if_set` so
+    /// genuine topmost apps (Teams compact view, video PiP) regain it on leaving
+    /// the tabbed group.
+    [[nodiscard]] bool restore_topmost() const noexcept
+    {
+        if(!valid_for_action())
+        {
+            return false;
+        }
+        const BOOL ok = SetWindowPos(
+            m_window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING
+                | SWP_ASYNCWINDOWPOS
+        );
+        return ok != FALSE;
+    }
+
     [[nodiscard]] PreparedPlacement prepare_visible_placement(
         core::Rect rectangle,
         bool placement_is_focused
