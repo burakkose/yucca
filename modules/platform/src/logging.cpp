@@ -8,10 +8,12 @@
     #include <cstdlib>
     #include <filesystem>
     #include <format>
+    #include <memory>
     #include <mutex>
     #include <optional>
     #include <string>
     #include <string_view>
+    #include <utility>
 
     #ifdef _WIN32
         #define WIN32_LEAN_AND_MEAN
@@ -55,10 +57,29 @@ constexpr const char* env_tmp = "TMP";
     #endif
 constexpr std::string_view default_filename = "yucca.log";
 
+// RAII wrapper around `std::FILE*`. The Sink owns its file for the
+// lifetime of the process, and the deleter ensures `fclose` runs at
+// static destruction so any line-buffered remainder is flushed
+// cleanly. Members are ordered so `file` is destroyed before `mutex`,
+// keeping the mutex alive across the close.
+struct FileCloser final
+{
+    void operator()(std::FILE* file) const noexcept
+    {
+        if(file != nullptr)
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+            std::fclose(file);
+        }
+    }
+};
+
+using FilePtr = std::unique_ptr<std::FILE, FileCloser>;
+
 struct Sink final
 {
-    std::FILE* file{nullptr};
     std::mutex mutex;
+    FilePtr file;
 };
 
 Sink& sink() noexcept
@@ -140,19 +161,18 @@ void init() noexcept
                 }
                 std::FILE* opened = nullptr;
     #ifdef _WIN32
-                // _fsopen with _SH_DENYWR lets external readers
-                // (powershell, notepad, ...) tail the log while the
-                // daemon writes.
                 opened = ::_fsopen(path->string().c_str(), "w", _SH_DENYWR);
     #else
+                // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
                 opened = std::fopen(path->string().c_str(), "w");
     #endif
-                if(opened == nullptr)
+                FilePtr handle{opened};
+                if(!handle)
                 {
                     return;
                 }
-                std::setvbuf(opened, nullptr, _IOLBF, 4096);
-                sink().file = opened;
+                std::setvbuf(handle.get(), nullptr, _IOLBF, 4096);
+                sink().file = std::move(handle);
                 // Release-store pairs with the relaxed loads on the hot
                 // path. Any thread that observes `true` and then takes
                 // the sink mutex synchronises with this store via the
@@ -175,7 +195,7 @@ namespace detail
 void emit(std::string_view tag, std::string_view detail_text) noexcept
 {
     auto& s = sink();
-    if(s.file == nullptr)
+    if(!s.file)
     {
         return;
     }
@@ -207,8 +227,8 @@ void emit(std::string_view tag, std::string_view detail_text) noexcept
                       tag,
                       detail_text
                   );
-        std::fwrite(line.data(), 1, line.size(), s.file);
-        std::fflush(s.file);
+        std::fwrite(line.data(), 1, line.size(), s.file.get());
+        std::fflush(s.file.get());
     }
     catch(...) // NOLINT(bugprone-empty-catch)
     {

@@ -2,7 +2,6 @@
 
 #include "yucca/core/error.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -22,6 +21,8 @@
 #ifdef _WIN32
     #define NOMINMAX
     #define WIN32_LEAN_AND_MEAN
+    #include <algorithm>
+
     #include <minwindef.h>
     #include <processenv.h>
 #endif
