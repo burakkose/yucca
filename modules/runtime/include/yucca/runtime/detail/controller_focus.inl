@@ -50,7 +50,7 @@ void WindowManagerController<Backend>::apply_pending_focus_for_active_workspace(
 }
 
 template<platform::BackendLike Backend>
-void WindowManagerController<Backend>::focus_active_window()
+void WindowManagerController<Backend>::focus_active_window(FocusIntentPolicy policy)
 {
     const auto focus = m_layout.focused_window();
     if(!focus)
@@ -58,10 +58,27 @@ void WindowManagerController<Backend>::focus_active_window()
         yucca::logging::log("ctrl.focus_active", "skip=no_focus");
         return;
     }
+    if(policy == FocusIntentPolicy::debounce_os_bounce)
+    {
+        m_focus_intent = FocusIntent{
+            .target = *focus,
+            .deadline = std::chrono::steady_clock::now() + focus_intent_debounce_window,
+            .reenforce_count = 0,
+        };
+        yucca::logging::log("ctrl.focus_active", "arm_intent target={}", focus->value());
+    }
     yucca::logging::log("ctrl.focus_active", "call_backend window={}", focus->value());
     if(auto focused = m_backend.focus_window(*focus); !focused)
     {
         note("focus failed: " + focused.error().message);
+        // Backend failure (HWND vanished, permission denied, ...) -
+        // drop the intent so a later foreground event for a different
+        // window is processed normally rather than re-pushed against a
+        // dead target.
+        if(policy == FocusIntentPolicy::debounce_os_bounce)
+        {
+            m_focus_intent.reset();
+        }
     }
 }
 

@@ -508,25 +508,14 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
 
     auto applied = apply_current_layout();
 
-    // Push the active workspace's focused window to the backend when
-    // this reconcile changed it. `apply_layout` only sizes/shows/hides
-    // HWNDs; it never issues `SetForegroundWindow`. So when a new
-    // window is discovered inside a tabbed/stacked container the new
-    // tab becomes the visible child (correct in the core model and in
-    // the placement output) but the OS keyboard target stays on the
-    // previously-focused -- and now hidden -- sibling, sending
-    // keystrokes into the void. The same desync happens when the
-    // focused window is auto-forgotten and MRU restore picks a
-    // different window. Mirror the explicit `focus_active_window` call
-    // `WorkspaceActivatedEvent` makes for the same reason.
-    //
-    // The `m_initialized` gate avoids double-focusing during
-    // `initialize()`, which calls `reconcile_windows` and then
-    // `focus_active_window` unconditionally.
-    //
-    // The `WindowFocusedEvent` handler's `skip=already_focused` guard
-    // drops the `EVENT_SYSTEM_FOREGROUND` echo from our own
-    // `SetForegroundWindow`, so this cannot start a focus storm.
+    // `apply_layout` only sizes/shows/hides HWNDs - it never issues
+    // `SetForegroundWindow`. So when reconcile changes focused (new
+    // tab in a tabbed/stacked container, MRU restore after a kill,
+    // etc.) the OS keyboard target stays on the previously-focused
+    // window unless we push it here. The `m_initialized` gate avoids
+    // doubling up with `initialize`'s post-reconcile focus push, and
+    // `debounce_os_bounce` lets the event handler re-push once if
+    // Windows races us with a foreground reversal.
     if(applied && m_initialized && m_layout.focused_window() != focus_before)
     {
         yucca::logging::log(
@@ -535,7 +524,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
             focus_before ? focus_before->value() : 0U,
             m_layout.focused_window() ? m_layout.focused_window()->value() : 0U
         );
-        focus_active_window();
+        focus_active_window(FocusIntentPolicy::debounce_os_bounce);
     }
 
     return applied;

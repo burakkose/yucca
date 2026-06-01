@@ -2447,6 +2447,213 @@ YUCCA_TEST(runtime_no_op_reconcile_burst_does_not_refocus)
     std::filesystem::remove(config_path);
 }
 
+YUCCA_TEST(runtime_discovery_focus_intent_repushes_on_os_bounce)
+{
+    // Regression for "new tab loses focus ~150 ms after creation":
+    // when an OS bounce takes foreground back to the previous window,
+    // the intent guard must re-push the discovered target once.
+    const auto config_path = unique_config_path("yucca-runtime-focus-intent-repush-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().focused_windows.clear();
+    backend.state().call_log.clear();
+    backend.state().applied_placements.clear();
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowDiscoveredEvent{.window = third_runtime_window}
+    );
+    // Simulate the OS bounce: a hook-driven WindowFocusedEvent for
+    // the previously-focused window arrives right after the discovery
+    // reconcile, with `foreground_already_changed = true` matching
+    // the real `EVENT_SYSTEM_FOREGROUND` path.
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = second_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    YUCCA_EXPECT_TRUE(controller.layout().is_managed(third_runtime_window));
+    YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{third_runtime_window});
+    // One push from reconcile (W2 -> W3) plus one re-push from the
+    // intent guard rejecting the bounce back to W2.
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{2});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.back(), third_runtime_window);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_discovery_focus_intent_accepts_repeat_bounce)
+{
+    // The intent cap is 1: after a single corrective re-push the
+    // controller stops fighting the OS. A second bounce inside the
+    // debounce window is accepted as legitimate -- otherwise a
+    // genuinely uncooperative window could ping-pong forever.
+    const auto config_path = unique_config_path("yucca-runtime-focus-intent-cap-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().focused_windows.clear();
+    backend.state().call_log.clear();
+    backend.state().applied_placements.clear();
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowDiscoveredEvent{.window = third_runtime_window}
+    );
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = second_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = second_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    // The second bounce is accepted: layout focused snaps to W2.
+    YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{second_runtime_window});
+    // First push (W3 from discovery) plus one re-push (W3 from intent
+    // guard); the second bounce flows through unchallenged.
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{2});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.back(), third_runtime_window);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_focus_intent_stale_target_event_does_not_disarm)
+{
+    // A `WindowFocusedEvent` matching the intent target must NOT
+    // disarm the guard - it can be a stale `EVENT_SYSTEM_FOREGROUND`
+    // enqueued by the hook before we armed, and clearing on it would
+    // leave the real bounce arriving later unguarded.
+    const auto config_path = unique_config_path("yucca-runtime-focus-intent-stale-match-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().focused_windows.clear();
+    backend.state().call_log.clear();
+    backend.state().applied_placements.clear();
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowDiscoveredEvent{.window = third_runtime_window}
+    );
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = third_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = second_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{third_runtime_window});
+    // Discovery push (W3) plus intent re-push (W3) after the bounce
+    // to W2 was rejected; the stale target-matching W3 event in
+    // between is dropped and does not disarm the intent.
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{2});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.back(), third_runtime_window);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_focus_intent_destroyed_target_clears_intent)
+{
+    // If the intent target is destroyed before the debounce expires,
+    // the intent must clear so a later foreground event for another
+    // window is processed normally instead of re-pushed against the
+    // dead HWND.
+    const auto config_path = unique_config_path("yucca-runtime-focus-intent-destroyed-target-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().focused_windows.clear();
+    backend.state().call_log.clear();
+    backend.state().applied_placements.clear();
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
+    );
+    backend.state().queued_events.emplace_back(
+        WindowDiscoveredEvent{.window = third_runtime_window}
+    );
+    backend.state().queued_events.emplace_back(
+        WindowDestroyedEvent{.window = third_runtime_window}
+    );
+    backend.state().queued_events.emplace_back(
+        WindowFocusedEvent{
+            .window = first_runtime_window,
+            .foreground_already_changed = true,
+        }
+    );
+
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    // After destroy + focused-event on W1, layout focus should be W1
+    // (the OS bounce IS accepted because intent was cleared).
+    YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{first_runtime_window});
+    // Only the initial discovery push (W3); no re-push because the
+    // intent was cleared by WindowDestroyedEvent before the W1 event
+    // arrived.
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{1});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
+
+    std::filesystem::remove(config_path);
+}
+
 YUCCA_TEST(runtime_reconcile_reports_invalid_backend_window_ids)
 {
     const auto config_path = unique_config_path("yucca-runtime-invalid-window-id-test");

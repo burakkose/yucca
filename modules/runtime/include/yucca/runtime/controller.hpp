@@ -6,6 +6,8 @@
 #include "yucca/platform/backend.hpp"
 #include "yucca/platform/logging.hpp"
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
@@ -21,6 +23,16 @@
 
 namespace yucca::runtime
 {
+
+/// Selects how `focus_active_window` interacts with the focus-intent
+/// debounce. `debounce_os_bounce` arms a short-lived intent so the
+/// `WindowFocusedEvent` handler can re-push the target once if the OS
+/// races us (Chromium new-HWND startup bounce); `none` is best-effort.
+enum class FocusIntentPolicy : std::uint8_t
+{
+    none,
+    debounce_os_bounce,
+};
 
 struct RuntimeOptions final
 {
@@ -117,7 +129,7 @@ private:
 
     void apply_pending_focus_for_active_workspace();
 
-    void focus_active_window();
+    void focus_active_window(FocusIntentPolicy policy = FocusIntentPolicy::none);
 
     /// Queries the backend for the workspace currently active on the
     /// native side (e.g., the Yucca workspace mapped to the current
@@ -210,6 +222,25 @@ private:
     std::vector<platform::WorkspaceDesktopSnapshot> m_synced_workspace_snapshot;
     bool m_workspace_sync_dirty{true};
     std::optional<core::WindowId> m_pending_cross_workspace_focus;
+    /// Tracks the intended foreground target after a debounced
+    /// `focus_active_window` push so the `WindowFocusedEvent` handler
+    /// can re-push once if Windows bounces foreground back to the
+    /// previous window. Cleared on destroy, expiry, backend failure,
+    /// or supersession by another debounced push.
+    struct FocusIntent final
+    {
+        core::WindowId target;
+        std::chrono::steady_clock::time_point deadline;
+        int reenforce_count{0};
+    };
+    std::optional<FocusIntent> m_focus_intent;
+    /// Maximum delay between our deliberate push and an OS bounce we
+    /// will still re-push against; matches the worst-case Chromium
+    /// new-HWND bounce delay we observed (~150 ms) with a margin.
+    static constexpr std::chrono::milliseconds focus_intent_debounce_window{250};
+    /// Re-push cap per intent. Capped at one so we make exactly one
+    /// corrective `SetForegroundWindow` and then accept reality.
+    static constexpr int focus_intent_max_reenforcements{1};
     bool m_initialized{false};
     bool m_exit_requested{false};
     bool m_layout_reapply_pending{false};

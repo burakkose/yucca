@@ -36,6 +36,10 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
             [&](const core::WindowDestroyedEvent& destroyed) -> Result
             {
                 clear_pending_focus(destroyed.window);
+                if(m_focus_intent && m_focus_intent->target == destroyed.window)
+                {
+                    m_focus_intent.reset();
+                }
                 // Drop the launch-workspace anchor too -- if the
                 // window was destroyed before it ever made it through
                 // the managed branch in reconcile, the entry would
@@ -56,6 +60,44 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     focused.window.value(),
                     focused.foreground_already_changed ? 1 : 0
                 );
+                // Focus-intent guard: catch the Chromium new-HWND
+                // bounce by re-pushing the intent target once when an
+                // unexpected foreground event lands inside the
+                // debounce window. We deliberately do not clear the
+                // intent on a target-matching event because a stale
+                // hook from before we armed could otherwise disarm us
+                // right before the real bounce arrives.
+                if(m_focus_intent)
+                {
+                    const auto now = std::chrono::steady_clock::now();
+                    if(now >= m_focus_intent->deadline)
+                    {
+                        yucca::logging::log("ctrl.focus_event", "intent_expired");
+                        m_focus_intent.reset();
+                    }
+                    else if(
+                        focused.window != m_focus_intent->target
+                        && m_focus_intent->reenforce_count < focus_intent_max_reenforcements
+                        && m_layout.focused_window() == m_focus_intent->target
+                        && window_is_in_active_workspace(m_focus_intent->target)
+                    )
+                    {
+                        yucca::logging::log(
+                            "ctrl.focus_event",
+                            "reject=intent_violation target={} got={}",
+                            m_focus_intent->target.value(),
+                            focused.window.value()
+                        );
+                        ++m_focus_intent->reenforce_count;
+                        const auto target = m_focus_intent->target;
+                        if(auto pushed = m_backend.focus_window(target); !pushed)
+                        {
+                            note("focus re-push failed: " + pushed.error().message);
+                            m_focus_intent.reset();
+                        }
+                        return {};
+                    }
+                }
                 if(!window_is_in_active_workspace(focused.window))
                 {
                     yucca::logging::log("ctrl.focus_event", "skip=cross_workspace");
