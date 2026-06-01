@@ -37,13 +37,13 @@
     #define YUCCA_LOGGING 1
 #endif
 
+#include <format>
 #include <string_view>
 
 #if YUCCA_LOGGING
     #include <array>
     #include <atomic>
     #include <cstddef>
-    #include <format>
     #include <iterator>
     #include <utility>
 #endif
