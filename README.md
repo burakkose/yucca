@@ -16,6 +16,9 @@ parity. Windows differs from a Wayland compositor in fundamental ways (focus
 rules, virtual desktops, custom-painted chrome), so yucca makes Windows-native
 decisions while reusing the config language you already know.
 
+The name comes from Joshua Tree National Park. The Joshua tree itself is a
+species of yucca.
+
 [Quick start](#quick-start) · [Configuration](#configuration) · [Build](#build-from-source) · [Architecture](#architecture) · [Sway/i3 compatibility](docs/sway_compatibility.md)
 
 ---
@@ -26,6 +29,25 @@ decisions while reusing the config language you already know.
 protocol and config grammar may still change between 0.x releases.
 
 There is no installer yet. You build from source.
+
+## Note from the creator
+
+I spent a decade running tiling window managers on Linux, mostly i3 and later
+Sway, and my day job is now on Windows. Tiling on its own wasn't what made
+that workflow good; the i3 config grammar and the keyboard model around it
+were.
+
+There are already good Windows tiling projects worth a look:
+[GlazeWM](https://github.com/glzr-io/glazewm),
+[komorebi](https://github.com/LGUG2Z/komorebi), and
+[Whim](https://github.com/dalyIsaac/Whim). They each take their own direction,
+and I happened to want something narrower in shape and license.
+
+yucca is a small native single-binary daemon that does one job today: strict
+tiling, with stacked and tabbed containers. It ships no bar; pair it with any
+Windows bar you like, though whether yucca grows its own later is a decision
+I am leaving open. It is opinionated; the opinion is mostly "match i3 unless
+Windows forces a different answer." If that's also what you want, it's for you.
 
 ## Features
 
