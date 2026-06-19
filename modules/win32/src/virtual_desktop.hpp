@@ -594,19 +594,7 @@ public:
     /// Idempotent and noexcept; safe to call multiple times.
     void note_system_resumed() noexcept
     {
-        m_public_manager.reset();
-        m_internal_manager.reset();
-        m_view_collection.reset();
-        m_initialized = false;
-        m_available = false;
-        m_desktops_by_workspace.clear();
-        m_renamed_workspace_desktops.clear();
-        m_last_activated_workspace.reset();
-        m_desktops_dirty.store(true, std::memory_order_relaxed);
-        // `m_rename_supported` deliberately stays at its current value:
-        // if a prior session determined the SetName slot is broken on
-        // this Windows build, that conclusion is sticky for the
-        // process lifetime regardless of sleep cycles.
+        reset_immersive_shell_com();
     }
 
     [[nodiscard]] Win32VirtualDesktopDiagnostics diagnostics() const noexcept
@@ -620,6 +608,56 @@ private:
         bool succeeded{false};
         bool changed_desktop{false};
     };
+
+    /// Drops the cached immersive-shell COM interfaces and the
+    /// workspace-to-desktop GUID map so the next `ensure_available`
+    /// re-acquires everything from scratch. `m_rename_supported`
+    /// deliberately stays at its current value: if a prior session found
+    /// the SetName slot broken on this Windows build, that conclusion is
+    /// sticky for the process lifetime regardless of resets.
+    void reset_immersive_shell_com() noexcept
+    {
+        m_public_manager.reset();
+        m_internal_manager.reset();
+        m_view_collection.reset();
+        m_initialized = false;
+        m_available = false;
+        m_desktops_by_workspace.clear();
+        m_renamed_workspace_desktops.clear();
+        m_last_activated_workspace.reset();
+        m_desktops_dirty.store(true, std::memory_order_relaxed);
+    }
+
+    /// Called when a Virtual Desktop COM call fails in a way that means
+    /// the cached interfaces have gone stale -- almost always an
+    /// explorer.exe restart, which replaces the immersive-shell COM
+    /// server and leaves our pointers aimed at a dead RPC endpoint.
+    /// Desktop enumeration never fails on a healthy shell, so a failure
+    /// there is treated as a disconnect. Resetting makes the next sync
+    /// re-acquire fresh interfaces; the reconcile loop drives a sync
+    /// within a few seconds, so workspace switching self-heals instead of
+    /// failing until the daemon is manually restarted.
+    void note_immersive_shell_disconnected() noexcept
+    {
+        if(!m_shell_com_lost)
+        {
+            m_shell_com_lost = true;
+            try
+            {
+                std::println(
+                    stderr,
+                    "immersive shell Virtual Desktop COM disconnected "
+                    "(explorer.exe likely restarted); re-acquiring interfaces"
+                );
+            }
+            catch(...) // NOLINT(bugprone-empty-catch)
+            {
+                // Diagnostic only; a stream failure must never escape this
+                // noexcept recovery helper.
+            }
+        }
+        reset_immersive_shell_com();
+    }
 
     [[nodiscard]] bool ensure_available()
     {
@@ -692,6 +730,11 @@ private:
             m_view_collection.reset(static_cast<IApplicationViewCollection*>(view_collection));
         }
         m_available = m_public_manager && m_internal_manager;
+        if(m_available && m_shell_com_lost)
+        {
+            m_shell_com_lost = false;
+            std::println(stderr, "immersive shell Virtual Desktop COM re-acquired");
+        }
         return m_available;
     }
 
@@ -817,6 +860,11 @@ private:
         IObjectArray* raw_desktops = nullptr;
         if(FAILED(m_internal_manager->get_desktops(&raw_desktops)) || raw_desktops == nullptr)
         {
+            // get_desktops does not fail on a healthy immersive shell, so
+            // a failure here means the cached COM went stale (typically an
+            // explorer.exe restart). Drop it so the next sync re-acquires
+            // fresh interfaces and workspace switching recovers.
+            note_immersive_shell_disconnected();
             return desktops;
         }
         ComPtr<IObjectArray> object_array = ComPtr<IObjectArray>::adopt(raw_desktops);
@@ -824,6 +872,7 @@ private:
         UINT count = 0;
         if(FAILED(object_array->GetCount(&count)))
         {
+            note_immersive_shell_disconnected();
             return desktops;
         }
         desktops.reserve(count);
@@ -1117,6 +1166,11 @@ private:
     ComApartment m_apartment;
     bool m_initialized{false};
     bool m_available{false};
+    /// Latches true once a Virtual Desktop COM call is observed failing
+    /// because the immersive shell disconnected, until the interfaces are
+    /// re-acquired. Drives a single "disconnected"/"re-acquired" log pair
+    /// instead of one line per failed retry.
+    bool m_shell_com_lost{false};
     ComPtr<IVirtualDesktopManager> m_public_manager;
     ComPtr<IVirtualDesktopManagerInternal> m_internal_manager;
     /// Optional. When acquired, `move_window_to_desktop` routes the move

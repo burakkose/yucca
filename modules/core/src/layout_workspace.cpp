@@ -267,8 +267,14 @@ void LayoutEngine::set_workspace_focus(std::size_t workspace_index, WindowId win
     }
 
     auto& workspace = m_workspaces[workspace_index];
-    if(workspace.focused_window && *workspace.focused_window != window
-       && workspace.workspace_fullscreen_window && *workspace.workspace_fullscreen_window != window)
+    // Focusing a different window exits a stale workspace-fullscreen
+    // even when there is currently no focused window. After the
+    // fullscreen window is minimized, `focused_window` is cleared while
+    // its `workspace_fullscreen_window` tracker still points at it;
+    // keying the clear on `focused_window` being set would let that
+    // stale fullscreen survive and re-fullscreen the window the moment
+    // it is restored.
+    if(workspace.workspace_fullscreen_window && *workspace.workspace_fullscreen_window != window)
     {
         const auto fs_location = location_of(*workspace.workspace_fullscreen_window);
         if(fs_location && fs_location->workspace_index == workspace_index

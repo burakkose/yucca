@@ -93,6 +93,22 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
                     m_workspace_sync_dirty = true;
                     m_layout.compute_placements_into(m_cached_placements);
                 }
+                else if(!synced->failed_window_moves.empty())
+                {
+                    // Some windows refused to move and we could NOT roll
+                    // the engine back to their physical desktop (e.g. a
+                    // newly-managed window with no prior synced
+                    // assignment, so `revert_failed_workspace_moves` had
+                    // nothing to restore). Do not bless a snapshot we
+                    // failed to fully apply: keep sync dirty so the next
+                    // pass retries. Blessing here would leave the engine
+                    // permanently believing the window is on a
+                    // workspace/desktop it is not, and a later focus push
+                    // to that window would drag the OS desktop to where
+                    // the window actually is -- the feedback that sustains
+                    // a workspace/focus ping-pong.
+                    m_workspace_sync_dirty = true;
+                }
                 else
                 {
                     m_synced_workspace_snapshot = workspace_desktops;

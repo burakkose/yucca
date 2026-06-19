@@ -141,9 +141,53 @@ void LayoutEngine::remove_window(WindowId window)
     scrub_focus_history(workspace, window);
     if(was_focused && !workspace.windows.empty())
     {
-        const auto restore = !workspace.focus_stack.empty() ? workspace.focus_stack.front()
-                                                            : workspace.windows.back().id;
-        set_workspace_focus(location->workspace_index, restore);
+        // Restore focus to the most-recently-focused window that is
+        // still present and NOT minimized. Picking a minimized window
+        // leaves `focused_window` pointing at a hidden window while
+        // `focused_window()` reports null -- an inconsistent state that
+        // breaks focus-follows and MRU restore. Prefer the focus stack
+        // (MRU order), fall back to the last non-minimized window, and
+        // clear focus entirely when every survivor is minimized.
+        std::optional<WindowId> restore;
+        for(const auto candidate : workspace.focus_stack)
+        {
+            const auto found = std::ranges::find_if(
+                workspace.windows,
+                [candidate](const ManagedWindow& managed)
+                {
+                    return managed.id == candidate && !managed.minimized;
+                }
+            );
+            if(found != workspace.windows.end())
+            {
+                restore = candidate;
+                break;
+            }
+        }
+        if(!restore)
+        {
+            const auto last_visible = std::ranges::find_if(
+                workspace.windows.rbegin(),
+                workspace.windows.rend(),
+                [](const ManagedWindow& managed)
+                {
+                    return !managed.minimized;
+                }
+            );
+            if(last_visible != workspace.windows.rend())
+            {
+                restore = last_visible->id;
+            }
+        }
+        if(restore)
+        {
+            set_workspace_focus(location->workspace_index, *restore);
+        }
+        else
+        {
+            workspace.focused_window = std::nullopt;
+            clear_focus_scope(location->workspace_index);
+        }
     }
     else if(workspace.focused_window && !location_of(*workspace.focused_window))
     {
@@ -241,6 +285,7 @@ bool LayoutEngine::set_window_fullscreen(WindowId window, FullscreenMode mode)
 
     auto& workspace = m_workspaces[location->workspace_index];
     auto& managed = workspace.windows[location->window_index];
+    const bool was_floating = managed.floating;
     if(mode == FullscreenMode::global || mode == FullscreenMode::workspace)
     {
         demote_conflicting_fullscreen_windows(window, mode);
@@ -249,6 +294,20 @@ bool LayoutEngine::set_window_fullscreen(WindowId window, FullscreenMode mode)
     if(mode != FullscreenMode::none)
     {
         managed.minimized = false;
+        // A fullscreen window cannot also be floating: floating windows
+        // live outside the tile tree, but fullscreen entry/exit assume a
+        // tiled node to return to. Demote to tiled and append it so
+        // exiting fullscreen lands on a real tile instead of leaving the
+        // window in an invalid floating+fullscreen state. Mirrors the
+        // `set_focused_fullscreen` command path.
+        if(managed.floating)
+        {
+            managed.floating = false;
+        }
+        if(was_floating && !managed.floating)
+        {
+            append_tiled_window(location->workspace_index, window);
+        }
         workspace.focused_window = window;
         reset_focus_scope_to_window(location->workspace_index, window);
         if(location->workspace_index != active_workspace_index())

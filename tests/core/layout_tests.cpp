@@ -571,6 +571,66 @@ YUCCA_TEST(layout_engine_clears_fullscreen_when_new_window_takes_focus)
     YUCCA_EXPECT_EQ(second->rectangle, (Rect{600, 0, 600, 800}));
 }
 
+YUCCA_TEST(layout_engine_clears_stale_fullscreen_after_minimize_then_refocus)
+{
+    // Regression: minimizing a fullscreen window clears `focused_window`
+    // while its workspace-fullscreen tracker still points at it. Focusing
+    // a different window must still exit that stale fullscreen, otherwise
+    // restoring the original window re-fullscreens it unexpectedly.
+    LayoutEngine engine{work_area};
+    YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.focus_window(first_window));
+    YUCCA_EXPECT_TRUE(engine.set_window_fullscreen(first_window, FullscreenMode::workspace));
+
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(first_window, true));
+    YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(first_window, false));
+
+    const auto placements = engine.compute_placements();
+    YUCCA_EXPECT_EQ(placements.size(), 2U);
+    const auto* first = find_placement(placements, first_window);
+    const auto* second = find_placement(placements, second_window);
+    YUCCA_EXPECT_TRUE(first != nullptr);
+    YUCCA_EXPECT_TRUE(second != nullptr);
+    YUCCA_EXPECT_TRUE(first->visible);
+    YUCCA_EXPECT_TRUE(second->visible);
+    YUCCA_EXPECT_TRUE(!first->fullscreen);
+    YUCCA_EXPECT_TRUE(!second->fullscreen);
+    YUCCA_EXPECT_EQ(first->rectangle, (Rect{0, 0, 600, 800}));
+    YUCCA_EXPECT_EQ(second->rectangle, (Rect{600, 0, 600, 800}));
+}
+
+YUCCA_TEST(layout_engine_demotes_floating_window_when_made_fullscreen)
+{
+    // Regression: `set_window_fullscreen` on a floating window must demote
+    // it to tiled (mirroring the `fullscreen` command path). A
+    // floating+fullscreen window is an invalid state, and exiting
+    // fullscreen would otherwise leave no tiled node to return to.
+    LayoutEngine engine{work_area};
+    YUCCA_EXPECT_TRUE(engine.insert_window(first_window, true).has_value());
+    YUCCA_EXPECT_TRUE(engine.set_window_fullscreen(first_window, FullscreenMode::workspace));
+
+    auto placements = engine.compute_placements();
+    const auto* first = find_placement(placements, first_window);
+    YUCCA_EXPECT_TRUE(first != nullptr);
+    YUCCA_EXPECT_TRUE(first->fullscreen);
+    YUCCA_EXPECT_EQ(first->rectangle, work_area);
+
+    // After exiting fullscreen the window must be tiled: a second window
+    // splits the work area with it, rather than the floating window
+    // overlapping a single full-area tile.
+    YUCCA_EXPECT_TRUE(engine.set_window_fullscreen(first_window, FullscreenMode::none));
+    YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
+    placements = engine.compute_placements();
+    first = find_placement(placements, first_window);
+    const auto* second = find_placement(placements, second_window);
+    YUCCA_EXPECT_TRUE(first != nullptr);
+    YUCCA_EXPECT_TRUE(second != nullptr);
+    YUCCA_EXPECT_TRUE(!first->fullscreen);
+    YUCCA_EXPECT_EQ(first->rectangle, (Rect{0, 0, 600, 800}));
+    YUCCA_EXPECT_EQ(second->rectangle, (Rect{600, 0, 600, 800}));
+}
+
 YUCCA_TEST(layout_engine_handles_directional_commands_without_visible_focus)
 {
     LayoutEngine empty{work_area};
@@ -1156,6 +1216,73 @@ YUCCA_TEST(layout_engine_minimizes_windows_without_losing_workspace_membership)
     YUCCA_EXPECT_EQ(placements[1].window, second_window);
     YUCCA_EXPECT_TRUE(placements[1].visible);
     YUCCA_EXPECT_TRUE(placements[1].focused);
+}
+
+YUCCA_TEST(layout_engine_reports_minimized_state_for_inactive_workspace_windows)
+{
+    // Regression: a minimized window on an INACTIVE workspace must still
+    // report `minimized = true` in the placement snapshot. Reporting it
+    // as not-minimized lets the backend treat it as merely hidden and
+    // un-minimize it when the workspace re-activates.
+    LayoutEngine engine{work_area};
+    YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.move_window_to_workspace(second_window, "9"));
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(second_window, true));
+
+    // The move keeps "1" active; "9" (holding the minimized window) is
+    // inactive, so the second window flows through the hidden-inactive
+    // placement path.
+    YUCCA_EXPECT_EQ(engine.active_workspace(), std::string_view{"1"});
+    const auto placements = engine.compute_placements();
+    const auto* second = find_placement(placements, second_window);
+    YUCCA_EXPECT_TRUE(second != nullptr);
+    YUCCA_EXPECT_TRUE(!second->visible);
+    YUCCA_EXPECT_TRUE(second->minimized);
+}
+
+YUCCA_TEST(layout_engine_remove_focused_does_not_park_focus_on_minimized_window)
+{
+    // Regression: removing the focused window must not leave stored focus
+    // on a minimized survivor. Doing so leaves workspace.focused_window
+    // set while focused_window() reports null -- an inconsistent state.
+    LayoutEngine engine{work_area};
+    YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(second_window, true));
+    YUCCA_EXPECT_TRUE(engine.focus_window(first_window));
+
+    engine.remove_window(first_window);
+
+    // second is the only survivor but is minimized, so stored focus must
+    // be cleared to stay consistent with focused_window() == nullopt.
+    YUCCA_EXPECT_TRUE(!engine.focused_window().has_value());
+    const auto remaining = engine.workspaces();
+    YUCCA_EXPECT_TRUE(!remaining.empty());
+    YUCCA_EXPECT_TRUE(!remaining.front().focused_window.has_value());
+}
+
+YUCCA_TEST(layout_engine_remove_focused_prefers_non_minimized_mru)
+{
+    // Removing the focused window restores focus to the most-recent
+    // NON-minimized window in MRU order, skipping a minimized window that
+    // sits at the MRU front once the removed window is scrubbed.
+    LayoutEngine engine{work_area};
+    YUCCA_EXPECT_TRUE(engine.insert_window(first_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.insert_window(second_window).has_value());
+    YUCCA_EXPECT_TRUE(engine.insert_window(third_window).has_value());
+    // Focus first (it lands just behind the soon-to-be-removed window in
+    // MRU order), then focus second. Minimizing first while it is NOT
+    // focused keeps it at the MRU front exposed by removing second.
+    YUCCA_EXPECT_TRUE(engine.focus_window(first_window));
+    YUCCA_EXPECT_TRUE(engine.focus_window(second_window));
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(first_window, true));
+
+    engine.remove_window(second_window);
+
+    // first is the MRU front but minimized; third is the next
+    // non-minimized survivor and must win over a blind MRU pick.
+    YUCCA_EXPECT_EQ(engine.focused_window(), std::optional{third_window});
 }
 
 YUCCA_TEST(layout_engine_handles_floating_and_fullscreen_without_tree_mutation)

@@ -125,6 +125,13 @@ constexpr UINT fullscreen_defense_interval_ms = 8;
 /// (`force_chromium_compositor_resync` skips hung threads).
 constexpr UINT_PTR chromium_foreground_pump_timer_id = 0x70616E50; // "panP"
 constexpr UINT chromium_foreground_pump_interval_ms = 100;
+/// SetTimer id used to emit one trailing reconcile after a burst of noisy
+/// shell/window-create callbacks. Reconcile walks every top-level OS
+/// window, so letting callbacks enqueue one pass per notification can stall
+/// the message pump on busy desktops. The first request in a burst is still
+/// immediate; this timer preserves the final "state may have changed" signal.
+constexpr UINT_PTR reconcile_debounce_timer_id = 0x70616E52; // "panR"
+constexpr UINT reconcile_debounce_interval_ms = 100;
 /// Total time a moved window stays under FLASHW_STOP supervision after a
 /// cross-desktop move. Windows' "wants attention" treatment is queued
 /// asynchronously by the shell and frequently lands 100-400 ms after the
@@ -133,6 +140,17 @@ constexpr UINT chromium_foreground_pump_interval_ms = 100;
 /// supervision window so a late-queued flash is cancelled within one
 /// timer tick.
 constexpr int flash_supervision_ms = 750;
+/// Drift-correction rate limit (see `drift_correction_budget`). A window
+/// that genuinely needs tiling converges in one to three corrections, so a
+/// cap of 20 inside a rolling 2 s window only ever trips on a runaway
+/// SetWindowPos -> LOCATIONCHANGE feedback loop (which runs far faster than
+/// the 10 Hz this implies). After the cap is hit we stop correcting the
+/// window for 5 s, which lets it settle where it insists on sitting and
+/// ends the event storm; the budget is also cleared outright whenever a new
+/// tile rect is applied, so legitimate later drift is corrected again.
+constexpr int max_drift_corrections_per_window = 20;
+constexpr std::chrono::milliseconds drift_correction_window{2000};
+constexpr std::chrono::milliseconds drift_correction_cooldown{5000};
 /// Service ID and interface ID for `IApplicationViewCollection`. Both are
 /// historically the same well-known GUID, queried via `IServiceProvider` on
 /// the immersive shell COM apartment. The view collection is the
@@ -411,6 +429,30 @@ struct Win32Backend::Impl final
     std::mutex placement_mutex;
     std::unordered_map<std::uint64_t, core::Rect> visible_placements;
     std::unordered_map<std::uint64_t, core::Placement> applied_placements;
+    /// Per-window rate limiter for drift correction (the
+    /// EVENT_OBJECT_LOCATIONCHANGE -> snap / reapply path). A managed
+    /// window that cannot settle at its tile rect -- a minimum-size
+    /// window wider than its tile, or an app that re-centers or re-sizes
+    /// itself on every external move -- otherwise drives an unbounded
+    /// feedback loop: we SetWindowPos it to the tile, it bounces back, the
+    /// resulting LOCATIONCHANGE makes us correct it again, forever. That is
+    /// the "reconciliation loop" that burns CPU and re-fights the window
+    /// until the daemon is killed. The limiter counts corrections per
+    /// rolling `drift_correction_window`; once a window exceeds
+    /// `max_drift_corrections_per_window` it is left alone for
+    /// `drift_correction_cooldown` so it settles and stops emitting
+    /// LOCATIONCHANGE, breaking the loop. It is a pure safety valve:
+    /// well-behaved windows converge in a few corrections and never
+    /// approach the cap, and a changed tile rect clears the budget (see
+    /// `remember_placement`). Protected by `placement_mutex`; erased on
+    /// EVENT_OBJECT_DESTROY.
+    struct DriftCorrectionBudget final
+    {
+        SteadyClock::time_point window_start;
+        int corrections{0};
+        SteadyClock::time_point cooldown_until;
+    };
+    std::unordered_map<std::uint64_t, DriftCorrectionBudget> drift_correction_budget;
     /// Tracks windows we have already executed the hide-then-show
     /// first-placement smoothing pass for. The first time a managed
     /// window enters `apply_layout` we briefly hide it so its tile
@@ -432,6 +474,9 @@ struct Win32Backend::Impl final
     std::optional<std::string> last_observed_native_workspace;
     std::optional<std::string> pending_native_workspace_confirmation;
     SteadyClock::time_point pending_native_workspace_confirmation_until;
+    /// Timestamp of the most recent reconcile enqueue from a noisy
+    /// shell / window-create callback; gates the reconcile debounce timer.
+    SteadyClock::time_point last_reconcile_enqueue_time;
     /// Per-managed-window last observed IsZoomed result. Used by
     /// `native_maximize_event` to dedupe the spam of LOCATIONCHANGE events
     /// the system sends while a window is maximized; only the
@@ -554,6 +599,7 @@ struct Win32Backend::Impl final
     /// mutex is needed.
     std::unordered_map<HWND, SteadyClock::time_point> pending_flash_stops;
     bool flash_pump_timer_active{false};
+    bool reconcile_debounce_timer_active{false};
     /// True while a `WM_TIMER` with `fullscreen_defense_timer_id` is
     /// registered against `message_window`. Mirrors the cross-thread
     /// access pattern of `flash_pump_timer_active`: `SetTimer` /
@@ -988,6 +1034,15 @@ struct Win32Backend::Impl final
             applied_placements.insert_or_assign(placement.window.value(), placement);
             if(placement.visible)
             {
+                const auto existing = visible_placements.find(placement.window.value());
+                if(existing == visible_placements.end() || existing->second != placement.rectangle)
+                {
+                    // A new tile target (first placement or a changed rect)
+                    // resets the drift-correction budget, so a window that
+                    // was backed off at its previous rect is corrected
+                    // toward the new one instead of staying stuck.
+                    drift_correction_budget.erase(placement.window.value());
+                }
                 visible_placements[placement.window.value()] = placement.rectangle;
                 hidden_by_layout.erase(placement.window.value());
             }
@@ -1170,6 +1225,44 @@ struct Win32Backend::Impl final
         return platform::WorkspaceSyncReport{
             .failed_window_moves = std::move(synced.failed_window_moves),
         };
+    }
+
+    /// Returns true if a drift correction (snap-back or layout reapply)
+    /// should be issued for `id` right now, false if the per-window budget
+    /// is exhausted and the window is in its settle cooldown. See
+    /// `drift_correction_budget`. Locks `placement_mutex` internally, so
+    /// callers must NOT already hold it.
+    [[nodiscard]] bool allow_drift_correction(std::uint64_t id)
+    {
+        const auto now = SteadyClock::now();
+        const std::scoped_lock lock{placement_mutex};
+        auto& budget = drift_correction_budget[id];
+        if(now < budget.cooldown_until)
+        {
+            return false;
+        }
+        if(budget.corrections == 0 || now - budget.window_start > drift_correction_window)
+        {
+            budget.window_start = now;
+            budget.corrections = 1;
+            return true;
+        }
+        ++budget.corrections;
+        if(budget.corrections > max_drift_corrections_per_window)
+        {
+            budget.cooldown_until = now + drift_correction_cooldown;
+            budget.corrections = 0;
+            return false;
+        }
+        return true;
+    }
+
+    /// HWND convenience wrapper around `allow_drift_correction`. Unmanaged
+    /// windows are never rate limited (they never reach the drift paths).
+    [[nodiscard]] bool allow_drift_correction(HWND window)
+    {
+        const auto id = windows.known_id_for(window);
+        return !id || allow_drift_correction(id->value());
     }
 
     [[nodiscard]] bool should_reapply_after_location_change(HWND window)
@@ -1405,7 +1498,7 @@ struct Win32Backend::Impl final
             consecutive_external_fullscreen_observations.erase(id->value());
         }
 
-        if(snap_window_to_tile(window, expected_rect))
+        if(allow_drift_correction(id->value()) && snap_window_to_tile(window, expected_rect))
         {
             result.snapped = true;
         }
@@ -1822,6 +1915,60 @@ struct Win32Backend::Impl final
             // callback boundary; allocation failure in the diagnostic
             // string is the only realistic source and is non-fatal.
         }
+    }
+
+    void request_reconcile_from_noisy_source() noexcept
+    {
+        const auto now = SteadyClock::now();
+        if(!reconcile_debounce_timer_active
+           && (last_reconcile_enqueue_time == SteadyClock::time_point{}
+               || now - last_reconcile_enqueue_time
+                      >= std::chrono::milliseconds{reconcile_debounce_interval_ms}))
+        {
+            last_reconcile_enqueue_time = now;
+            static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
+            return;
+        }
+
+        arm_reconcile_debounce_timer(now);
+    }
+
+    void arm_reconcile_debounce_timer(SteadyClock::time_point now) noexcept
+    {
+        if(reconcile_debounce_timer_active || message_window.native_handle() == nullptr)
+        {
+            return;
+        }
+
+        const auto next_allowed =
+            last_reconcile_enqueue_time + std::chrono::milliseconds{reconcile_debounce_interval_ms};
+        const auto delay = next_allowed > now ? next_allowed - now : std::chrono::milliseconds{1};
+        const auto delay_ms = static_cast<UINT>(std::max<std::int64_t>(
+            1,
+            std::chrono::duration_cast<std::chrono::milliseconds>(delay).count()
+        ));
+        if(SetTimer(message_window.native_handle(), reconcile_debounce_timer_id, delay_ms, nullptr)
+           != 0)
+        {
+            reconcile_debounce_timer_active = true;
+            return;
+        }
+
+        last_reconcile_enqueue_time = now;
+        static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
+    }
+
+    void pump_debounced_reconcile() noexcept
+    {
+        if(message_window.native_handle() != nullptr)
+        {
+            static_cast<void>(
+                KillTimer(message_window.native_handle(), reconcile_debounce_timer_id)
+            );
+        }
+        reconcile_debounce_timer_active = false;
+        last_reconcile_enqueue_time = SteadyClock::now();
+        static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
     }
 
     /// Schedules a brief follow-up campaign of `FlashWindowEx(STOP)`
@@ -2499,7 +2646,7 @@ struct Win32Backend::Impl final
         {
             if(message == self->shell_message)
             {
-                static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
+                self->request_reconcile_from_noisy_source();
                 return 0;
             }
             if(message == WM_DESTROY)
@@ -2521,6 +2668,11 @@ struct Win32Backend::Impl final
             if(message == WM_TIMER && word_param == chromium_foreground_pump_timer_id)
             {
                 self->pump_chromium_foreground();
+                return 0;
+            }
+            if(message == WM_TIMER && word_param == reconcile_debounce_timer_id)
+            {
+                self->pump_debounced_reconcile();
                 return 0;
             }
             if(message == WM_POWERBROADCAST)
@@ -2660,7 +2812,8 @@ struct Win32Backend::Impl final
                 {
                     return;
                 }
-                if(self->should_reapply_after_location_change(window))
+                if(self->should_reapply_after_location_change(window)
+                   && self->allow_drift_correction(window))
                 {
                     static_cast<void>(self->enqueue(core::LayoutReapplyRequestedEvent{}));
                 }
@@ -2802,6 +2955,7 @@ struct Win32Backend::Impl final
                         self->chromium_external_fullscreen_observed.erase(id->value());
                         self->chromium_compositor_resync_dedupe.erase(id->value());
                         self->demoted_topmost.erase(id->value());
+                        self->drift_correction_budget.erase(id->value());
                     }
                     // Window is gone, so there's nothing left to
                     // restore. Drop the saved chrome bits silently;
@@ -2825,7 +2979,7 @@ struct Win32Backend::Impl final
                 return;
             }
 
-            static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
+            self->request_reconcile_from_noisy_source();
         }
         catch(const std::exception& exception)
         {

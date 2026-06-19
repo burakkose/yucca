@@ -104,7 +104,13 @@ void LayoutEngine::compute_placements_into(std::vector<Placement>& placements) c
                         .rectangle = Rect{},
                         .visible = false,
                         .focused = false,
-                        .minimized = false,
+                        // Preserve the window's real minimized state even
+                        // on an inactive workspace. Reporting a minimized
+                        // window as `minimized = false` here lets the
+                        // backend's hidden-placement path treat a window
+                        // the user minimized as merely hidden, so it would
+                        // be un-minimized when the workspace re-activates.
+                        .minimized = window.minimized,
                         .border_style = border.style,
                         .border_width = border.width,
                         .border_overridden = border.overridden,

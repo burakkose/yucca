@@ -1850,6 +1850,47 @@ bindsym $mod+Shift+2 move container to workspace $ws2
 
     std::filesystem::remove(config_path);
 }
+
+YUCCA_TEST(runtime_keeps_workspace_sync_dirty_when_failed_move_cannot_be_reverted)
+{
+    // Regression: when the backend reports a failed window move that the
+    // runtime CANNOT revert (the window has no prior synced assignment,
+    // e.g. it was just managed), the runtime must NOT bless the snapshot
+    // and clear the dirty flag. Blessing would leave the engine
+    // permanently believing the window sits on a workspace/desktop it is
+    // not -- which a later focus push can turn into a workspace/focus
+    // ping-pong. Keeping sync dirty forces a retry on the next apply.
+    const auto config_path = unique_config_path("yucca-runtime-failed-move-keeps-dirty");
+    write_config(
+        config_path,
+        R"(set $mod Mod1
+bindsym $mod+1 workspace 1
+)"
+    );
+
+    FakeBackend backend;
+    // The first workspace sync (during initialize) reports a failed move
+    // for a freshly-managed window; there is no prior assignment to
+    // revert to.
+    backend.state().next_sync_failed_window_moves.push_back(first_runtime_window);
+
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    const auto syncs_after_init = backend.state().synced_workspace_batches.size();
+    YUCCA_EXPECT_TRUE(syncs_after_init >= 1U);
+
+    // A follow-up reconcile changes nothing in the model, so the only
+    // thing that can force another sync is the dirty flag the unrevertable
+    // failed move must have left set. A blessed snapshot would skip it.
+    YUCCA_EXPECT_TRUE(
+        controller.handle_event(WindowDiscoveredEvent{.window = first_runtime_window}).has_value()
+    );
+    YUCCA_EXPECT_TRUE(backend.state().synced_workspace_batches.size() > syncs_after_init);
+
+    std::filesystem::remove(config_path);
+}
 YUCCA_TEST(runtime_follows_native_workspace_activation_event)
 {
     const auto config_path = unique_config_path("yucca-runtime-native-workspace-test");
