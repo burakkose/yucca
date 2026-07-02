@@ -790,27 +790,62 @@ private:
             return false;
         }
 
-        for(std::size_t index = 0; index < workspaces.size(); ++index)
+        // Tracks the desktop GUIDs already handed out during this pass so
+        // no two workspaces end up on the same Virtual Desktop.
+        std::vector<GUID> claimed_this_pass;
+        claimed_this_pass.reserve(workspaces.size());
+        const auto claimed_already = [&claimed_this_pass](const GUID& candidate) noexcept
         {
-            const auto& workspace = workspaces[index];
+            return std::ranges::any_of(
+                claimed_this_pass,
+                [&candidate](const GUID& taken)
+                {
+                    return same_guid(taken, candidate);
+                }
+            );
+        };
+
+        for(const auto& workspace : workspaces)
+        {
             const auto mapped = m_desktops_by_workspace.find(workspace.name);
-            if(mapped != m_desktops_by_workspace.end()
-               && contains_desktop(desktops, mapped->second))
+            if(mapped != m_desktops_by_workspace.end() && contains_desktop(desktops, mapped->second)
+               && !claimed_already(mapped->second))
             {
-                // Mapping still valid. Try renaming once per
+                // Mapping still valid and not already taken by an earlier
+                // workspace this pass. Try renaming once per
                 // (workspace, GUID) pair so a previously deferred
                 // rename (e.g., first sync after enabling the feature)
                 // still lands without waiting for a dirty re-enum.
+                claimed_this_pass.push_back(mapped->second);
                 try_rename_desktop(workspace.name, mapped->second);
                 continue;
             }
 
+            // The workspace is unmapped, its mapping went stale (its GUID
+            // is no longer among the OS desktops), or it collides with a
+            // desktop an earlier workspace already claimed this pass.
+            // Assign the first enumerated desktop not yet claimed, and
+            // only create a brand-new desktop when every existing one is
+            // spoken for. Assigning by positional index (`desktops[index]`)
+            // instead let two workspaces collapse onto the same GUID after
+            // the user deleted or reordered a Virtual Desktop -- an earlier
+            // workspace keeps its still-valid GUID while a later workspace
+            // is handed the same GUID by position. A duplicate mapping
+            // makes `workspace_for_current_desktop` ambiguous and sends
+            // windows/focus to the wrong desktop: the physical/logical
+            // drift that seeds the workspace/focus ping-pong. With an empty
+            // map (first sync) this still reduces to positional assignment.
             std::optional<GUID> desktop_id;
-            if(index < desktops.size())
+            for(const auto& desktop : desktops)
             {
-                desktop_id = desktop_id_for(desktops[index].get());
+                auto candidate = desktop_id_for(desktop.get());
+                if(candidate && !claimed_already(*candidate))
+                {
+                    desktop_id = *candidate;
+                    break;
+                }
             }
-            else
+            if(!desktop_id)
             {
                 auto created = create_desktop();
                 if(created)
@@ -823,6 +858,7 @@ private:
                 m_desktops_dirty.store(true, std::memory_order_relaxed);
                 return false;
             }
+            claimed_this_pass.push_back(*desktop_id);
             m_desktops_by_workspace.insert_or_assign(workspace.name, *desktop_id);
             // Drop any prior rename record for this workspace; the GUID
             // just changed so the OS name we previously stamped (if any)
