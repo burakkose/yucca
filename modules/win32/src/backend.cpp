@@ -4007,6 +4007,31 @@ std::expected<void, platform::BackendError> Win32Backend::focus_window(core::Win
         };
     }
 
+    // Attribute a focus-induced Virtual Desktop switch to the WM. When the
+    // target window lives on a different Virtual Desktop than the one on
+    // screen, the `SetForegroundWindow` issued by `native->focus()` below
+    // makes Windows switch to that desktop. Without this, the resulting
+    // EVENT_SYSTEM_DESKTOPSWITCH re-enters `native_workspace_event` as a
+    // fresh WorkspaceActivatedEvent, the controller re-focuses the active
+    // workspace, and the desktop flips back and forth -- a ping-pong that
+    // also keeps `drain_events` non-empty, starving the message pump and
+    // freezing input. Arming the same confirmation latch `sync()` uses lets
+    // `native_workspace_event` absorb our own switch instead of reporting
+    // it as fresh user intent. No-op when Virtual Desktops are unavailable
+    // (both probes return nullopt) or the window is already on screen.
+    if(const auto target_workspace =
+           m_impl->virtual_desktops.workspace_for_window(native->native_handle()))
+    {
+        const auto current_workspace = m_impl->virtual_desktops.workspace_for_current_desktop();
+        if(!current_workspace || *current_workspace != *target_workspace)
+        {
+            m_impl->pending_native_workspace_confirmation = *target_workspace;
+            m_impl->pending_native_workspace_confirmation_until =
+                SteadyClock::now() + std::chrono::milliseconds{750};
+            yucca::logging::log("bk.focus_window.arm_ws_confirm", "ws={}", *target_workspace);
+        }
+    }
+
     // Capture the currently-foreground managed window id BEFORE
     // `native->focus()` issues `SetForegroundWindow`. The OS
     // synchronously dispatches `WM_KILLFOCUS` to that window, and
