@@ -82,6 +82,14 @@ constexpr auto instance_mutex_name = L"Local\\yucca.instance";
 /// the message-only window), so a fixed constant is safe.
 constexpr UINT_PTR flash_pump_timer_id = 0x70616e65; // "pane"
 constexpr UINT flash_pump_interval_ms = 50;
+/// Upper bound on messages `pump_ready_messages` dispatches per
+/// `poll_events` tick. The pump exists to keep the `WH_KEYBOARD_LL` hook
+/// serviced (low-level hooks are delivered only while the installing
+/// thread retrieves messages); the bound guarantees the actor still gets
+/// to drain backend events promptly even when a noisy source such as
+/// `EVENT_OBJECT_LOCATIONCHANGE` floods the queue. Leftover messages are
+/// picked up on the next tick.
+constexpr int max_messages_per_pump = 96;
 /// SetTimer id used by `Impl` to drive `pump_fullscreen_defense` while at
 /// least one window is in `external_fullscreen_acceptance_blocked`. The id
 /// is process-local (scoped to the message-only window) so a fixed
@@ -383,6 +391,52 @@ void prime_chromium_size_propagation(HWND window, const RECT& target) noexcept
         timeout_ms,
         &result
     ));
+}
+
+/// Dispatches any messages already waiting in the calling thread's queue
+/// without blocking. The load-bearing side effect is the message
+/// *retrieval*, not the dispatch: `WH_KEYBOARD_LL` (and every other
+/// low-level hook) is delivered by the OS only while the installing
+/// thread calls a message-retrieval function. `poll_events` returns
+/// early whenever `drain_events` already has events, and the
+/// native-workspace watcher can produce one every tick without ever
+/// touching the pump -- so during a workspace/focus churn the hook goes
+/// unserviced, Windows hits `LowLevelHooksTimeout`, and the user sees a
+/// total keyboard/hotkey freeze. Draining here on every tick keeps the
+/// hook alive regardless of backend event volume, and lets queued
+/// WinEvents/timers (reconcile, drift snap-back) flow so the churn can
+/// actually settle. Bounded by `max_messages_per_pump` so a flooding
+/// source cannot starve the backend event handler. Operates only on the
+/// caller thread's message queue, so it needs no backend state.
+void pump_ready_messages() noexcept
+{
+    try
+    {
+        MSG message{};
+        for(int processed = 0; processed < max_messages_per_pump; ++processed)
+        {
+            if(PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) == FALSE)
+            {
+                break;
+            }
+            if(message.message == WM_QUIT)
+            {
+                // Preserve the exit signal for the blocking `GetMessageW`
+                // path in `poll_events`, which maps WM_QUIT (GetMessage
+                // returns 0) to ExitRequestedEvent.
+                PostQuitMessage(static_cast<int>(message.wParam));
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    catch(...) // NOLINT(bugprone-empty-catch)
+    {
+        // DispatchMessageW re-enters our own WndProc and the WinEvent
+        // callbacks; a C++ exception must not escape across that Win32
+        // boundary. Any failure is non-fatal -- the next tick retries.
+    }
 }
 
 // The named-pipe command server (the `CommandPipeServer` class plus
@@ -3389,6 +3443,13 @@ Win32Backend::register_hotkeys(std::span<const platform::HotkeyBinding> bindings
 
 std::expected<std::vector<core::Event>, platform::BackendError> Win32Backend::poll_events()
 {
+    // Service the OS message queue every tick -- even when backend events
+    // are already waiting -- so the low-level keyboard hook stays
+    // dispatched. Skipping this while a native-workspace flap keeps
+    // `drain_events` non-empty is what lets Windows time the hook out and
+    // freeze the user's keyboard/hotkeys mid-churn.
+    pump_ready_messages();
+
     if(auto events = m_impl->drain_events(); !events.empty())
     {
         yucca::logging::log("pump.drain.early", "n={}", events.size());
