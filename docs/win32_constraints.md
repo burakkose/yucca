@@ -22,10 +22,25 @@ when Windows behavior forces a new invariant.
 
 - Win32 callbacks never mutate WM state.
 - Hooks and window events enqueue typed events and return quickly.
+- Create, show, name-change, uncloak, and `HSHELL_WINDOWCREATED` notifications
+  first reject child HWNDs, then capture one platform-neutral window snapshot.
+  They must not request full enumeration. Adjacent duplicate discoveries for
+  one `WindowId` coalesce to the newest facts; intervening events preserve FIFO
+  ordering.
+- WinEvent callbacks must not invoke Virtual Desktop COM or any operation that
+  can pump messages while the callback/teardown mutex is held. The controller
+  resolves native workspace membership after it receives the discovery event.
+- `EnumWindows` is a recovery mechanism, not a lifecycle hot path. It runs at
+  startup, on explicit reconciliation, and from a coalesced one-second audit
+  timer so missed native notifications eventually repair without allowing
+  shell or popup churn to monopolize the actor.
 - Hotkey registration, message-window lifetime, and shell hook cleanup are bound
   to the message-pump thread; code that owns them asserts that thread affinity.
 - Layout application uses a snapshot so callbacks cannot re-enter and mutate
   the tree mid-pass.
+- Recovery reconciliation runs after all non-reconcile events in the same
+  drained batch. Relative FIFO ordering among discovery, destroy, focus,
+  command, hotkey, and exit events remains intact.
 - WinEvent callbacks are serialized with backend teardown before they touch the
   window catalog or event queue, so an in-flight callback cannot race destroyed
   backend storage.

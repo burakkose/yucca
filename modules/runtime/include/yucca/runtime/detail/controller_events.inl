@@ -29,9 +29,9 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                 m_exit_requested = true;
                 return {};
             },
-            [&](const core::WindowDiscoveredEvent&) -> Result
+            [&](const core::WindowDiscoveredEvent& discovered) -> Result
             {
-                return reconcile_windows();
+                return handle_discovered_window(discovered);
             },
             [&](const core::WindowDestroyedEvent& destroyed) -> Result
             {

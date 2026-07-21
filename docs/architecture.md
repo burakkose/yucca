@@ -30,6 +30,16 @@ Win32 backend
 The controller is intentionally single-owner. Win32 callbacks, hotkeys, and
 IPC handlers enqueue events; they never mutate layout state directly.
 
+Normal window discovery is incremental: Win32 captures a platform-neutral
+snapshot for one top-level `WindowId`, and the controller classifies only that
+window. Native workspace membership is resolved by the controller after the
+callback returns, never through a message-pumping COM call inside the callback.
+Full top-level enumeration is reserved for startup, explicit reconciliation,
+and a coalesced one-second recovery audit that catches lost or racy native
+notifications. Recovery reconciliation is deferred until all other events in a
+drained batch have run, so hotkeys, IPC, focus, and exit cannot sit behind an
+`EnumWindows` pass.
+
 ## Module boundaries
 
 | Module             | Responsibility                                                    |
@@ -38,7 +48,7 @@ IPC handlers enqueue events; they never mutate layout state directly.
 | `modules/config`   | Sway/i3-subset config parser. Produces core `Command`s, `WindowRule`s, bindings, variables. |
 | `modules/ipc`      | Header-only IPC constants (pipe name, response prefixes, byte limits). |
 | `modules/platform` | The `BackendLike` concept — the only seam between core and backend. Template dispatch, no virtual base. |
-| `modules/runtime`  | Config loading, reconciler, controller actor, effect dispatch.   |
+| `modules/runtime`  | Config loading, incremental lifecycle handling, recovery reconciler, controller actor, effect dispatch. |
 | `modules/win32`    | Windows backend. Raw `HWND` stays behind concrete RAII wrappers (message windows, hotkey registry, event subscriptions, window catalog). |
 | `apps/yucca`      | Daemon entrypoint that runs the controller on Windows.           |
 | `apps/yuccactl`     | CLI client. Windows builds send commands to the daemon over a named pipe; non-Windows builds validate command parsing. |
@@ -137,6 +147,11 @@ rather than hiding them under daemon ownership.
 - Classification policy can be tested from synthetic facts.
 - Backend failures are diagnostics or structured errors, not silent
   fallbacks.
+- Create, show, name-change, uncloak, and shell-created notifications carry
+  targeted discovery snapshots instead of requesting a global window scan.
+- Adjacent duplicate discoveries for one `WindowId` collapse to the newest
+  snapshot. Intervening events remain FIFO barriers so metadata stabilization
+  never crosses focus, workspace, reload, or another window's discovery.
 - Global hotkeys sync logical focus from the foreground `HWND` before
   command dispatch, so commands target the clicked foreground window.
 - Initialization applies the startup layout and then focuses the active

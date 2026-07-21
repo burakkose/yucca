@@ -212,6 +212,12 @@ public:
         return std::optional<std::string>{};
     }
 
+    [[nodiscard]] static std::expected<std::optional<std::string>, BackendError>
+    native_workspace_for_window(WindowId /*unused*/)
+    {
+        return std::optional<std::string>{};
+    }
+
     [[nodiscard]] std::expected<std::vector<PlacementResult>, BackendError> apply_layout(
         std::span<const Placement> placements,
         LayoutApplyOptions /*unused*/

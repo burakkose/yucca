@@ -340,8 +340,24 @@ enum class ServeResult : std::uint8_t
     }
 
     const auto written = write_pipe_response(pipe, stop_event, response);
-    return written.status == PipeIoStatus::stopped ? ServeResult::stopped
-                                                   : ServeResult::keep_running;
+    if(written.status == PipeIoStatus::stopped)
+    {
+        return ServeResult::stopped;
+    }
+    if(written.status == PipeIoStatus::completed)
+    {
+        // Keep the endpoint connected until the single-shot client consumes
+        // the response and closes. Unlike FlushFileBuffers, this overlapped
+        // wait remains cancellable through stop_event during daemon teardown.
+        std::array<char, 1> unexpected_follow_up{};
+        const auto client_finished =
+            read_command_message(pipe, stop_event, std::span<char>{unexpected_follow_up});
+        if(client_finished.status == PipeIoStatus::stopped)
+        {
+            return ServeResult::stopped;
+        }
+    }
+    return ServeResult::keep_running;
 }
 
 void run_server_loop(

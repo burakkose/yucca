@@ -77,12 +77,20 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::run_once()
         return {};
     }
 
+    bool reconcile_pending = false;
+    bool layout_reapply_pending = false;
+    bool layout_reapply_force = false;
     for(const auto& event : *events)
     {
         if(const auto* reapply = std::get_if<core::LayoutReapplyRequestedEvent>(&event))
         {
-            m_layout_reapply_pending = true;
-            m_layout_reapply_force = m_layout_reapply_force || reapply->force;
+            layout_reapply_pending = true;
+            layout_reapply_force = layout_reapply_force || reapply->force;
+            continue;
+        }
+        if(std::holds_alternative<core::ReconcileRequestedEvent>(event))
+        {
+            reconcile_pending = true;
             continue;
         }
         if(auto handled = handle_event(event); !handled)
@@ -90,9 +98,20 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::run_once()
             return std::unexpected{handled.error()};
         }
     }
-    if(m_layout_reapply_pending)
+    if(m_exit_requested)
     {
-        return apply_current_layout(m_layout_reapply_force, false);
+        return {};
+    }
+    if(reconcile_pending)
+    {
+        if(auto reconciled = reconcile_windows(); !reconciled)
+        {
+            return reconciled;
+        }
+    }
+    if(layout_reapply_pending)
+    {
+        return apply_current_layout(layout_reapply_force, false);
     }
     return {};
 }

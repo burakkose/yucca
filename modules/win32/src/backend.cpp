@@ -133,13 +133,12 @@ constexpr UINT fullscreen_defense_interval_ms = 8;
 /// (`force_chromium_compositor_resync` skips hung threads).
 constexpr UINT_PTR chromium_foreground_pump_timer_id = 0x70616E50; // "panP"
 constexpr UINT chromium_foreground_pump_interval_ms = 100;
-/// SetTimer id used to emit one trailing reconcile after a burst of noisy
-/// shell/window-create callbacks. Reconcile walks every top-level OS
-/// window, so letting callbacks enqueue one pass per notification can stall
-/// the message pump on busy desktops. The first request in a burst is still
-/// immediate; this timer preserves the final "state may have changed" signal.
-constexpr UINT_PTR reconcile_debounce_timer_id = 0x70616E52; // "panR"
-constexpr UINT reconcile_debounce_interval_ms = 100;
+/// Recovery-only full-window audit. Normal create/show/name/uncloak lifecycle
+/// notifications carry one window snapshot through `WindowDiscoveredEvent`;
+/// this timer catches notifications lost to native races without putting
+/// `EnumWindows` on the interactive event path.
+constexpr UINT_PTR window_audit_timer_id = 0x70616E52; // "panR"
+constexpr UINT window_audit_interval_ms = 1000;
 /// Total time a moved window stays under FLASHW_STOP supervision after a
 /// cross-desktop move. Windows' "wants attention" treatment is queued
 /// asynchronously by the shell and frequently lands 100-400 ms after the
@@ -468,6 +467,9 @@ struct Win32Backend::Impl final
     ShellHookRegistration shell_hook;
     SuspendResumeRegistration suspend_resume;
     WinEventSubscription object_events;
+    WinEventSubscription show_events;
+    WinEventSubscription name_events;
+    WinEventSubscription uncloak_events;
     WinEventSubscription foreground_events;
     WinEventSubscription location_events;
     WinEventSubscription move_size_events;
@@ -528,9 +530,6 @@ struct Win32Backend::Impl final
     std::optional<std::string> last_observed_native_workspace;
     std::optional<std::string> pending_native_workspace_confirmation;
     SteadyClock::time_point pending_native_workspace_confirmation_until;
-    /// Timestamp of the most recent reconcile enqueue from a noisy
-    /// shell / window-create callback; gates the reconcile debounce timer.
-    SteadyClock::time_point last_reconcile_enqueue_time;
     /// Per-managed-window last observed IsZoomed result. Used by
     /// `native_maximize_event` to dedupe the spam of LOCATIONCHANGE events
     /// the system sends while a window is maximized; only the
@@ -653,7 +652,6 @@ struct Win32Backend::Impl final
     /// mutex is needed.
     std::unordered_map<HWND, SteadyClock::time_point> pending_flash_stops;
     bool flash_pump_timer_active{false};
-    bool reconcile_debounce_timer_active{false};
     /// True while a `WM_TIMER` with `fullscreen_defense_timer_id` is
     /// registered against `message_window`. Mirrors the cross-thread
     /// access pattern of `flash_pump_timer_active`: `SetTimer` /
@@ -1971,58 +1969,60 @@ struct Win32Backend::Impl final
         }
     }
 
-    void request_reconcile_from_noisy_source() noexcept
+    void enqueue_discovered_window(HWND window) noexcept
     {
-        const auto now = SteadyClock::now();
-        if(!reconcile_debounce_timer_active
-           && (last_reconcile_enqueue_time == SteadyClock::time_point{}
-               || now - last_reconcile_enqueue_time
-                      >= std::chrono::milliseconds{reconcile_debounce_interval_ms}))
+        try
         {
-            last_reconcile_enqueue_time = now;
-            static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
-            return;
+            if(window == nullptr || is_backend_window(window)
+               || GetAncestor(window, GA_ROOT) != window)
+            {
+                return;
+            }
+            const NativeWindow native{window};
+            auto facts = native.facts();
+            if(!facts || !native.exists())
+            {
+                return;
+            }
+            auto id = windows.known_id_for(window);
+            const auto decision = core::classify_window(*facts);
+            if(!id && decision.disposition == core::WindowDisposition::ignored)
+            {
+                return;
+            }
+            if(!id)
+            {
+                id = windows.id_for(native, facts->class_name);
+            }
+            if(!id)
+            {
+                return;
+            }
+            static_cast<void>(enqueue(
+                core::WindowDiscoveredEvent{
+                    .window = *id,
+                    .facts = std::move(*facts),
+                    .workspace_hint = std::nullopt,
+                }
+            ));
         }
-
-        arm_reconcile_debounce_timer(now);
-    }
-
-    void arm_reconcile_debounce_timer(SteadyClock::time_point now) noexcept
-    {
-        if(reconcile_debounce_timer_active || message_window.native_handle() == nullptr)
+        catch(const std::exception& exception)
         {
-            return;
-        }
-
-        const auto next_allowed =
-            last_reconcile_enqueue_time + std::chrono::milliseconds{reconcile_debounce_interval_ms};
-        const auto delay = next_allowed > now ? next_allowed - now : std::chrono::milliseconds{1};
-        const auto delay_ms = static_cast<UINT>(std::max<std::int64_t>(
-            1,
-            std::chrono::duration_cast<std::chrono::milliseconds>(delay).count()
-        ));
-        if(SetTimer(message_window.native_handle(), reconcile_debounce_timer_id, delay_ms, nullptr)
-           != 0)
-        {
-            reconcile_debounce_timer_active = true;
-            return;
-        }
-
-        last_reconcile_enqueue_time = now;
-        static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
-    }
-
-    void pump_debounced_reconcile() noexcept
-    {
-        if(message_window.native_handle() != nullptr)
-        {
-            static_cast<void>(
-                KillTimer(message_window.native_handle(), reconcile_debounce_timer_id)
+            yucca::logging::log(
+                "hook.discover",
+                "failed hwnd={} reason={}",
+                static_cast<const void*>(window),
+                exception.what()
             );
         }
-        reconcile_debounce_timer_active = false;
-        last_reconcile_enqueue_time = SteadyClock::now();
-        static_cast<void>(enqueue(core::ReconcileRequestedEvent{}));
+        catch(...)
+        {
+            yucca::logging::log(
+                "hook.discover",
+                "failed hwnd={}",
+                static_cast<const void*>(window)
+            );
+        }
     }
 
     /// Schedules a brief follow-up campaign of `FlashWindowEx(STOP)`
@@ -2700,7 +2700,12 @@ struct Win32Backend::Impl final
         {
             if(message == self->shell_message)
             {
-                self->request_reconcile_from_noisy_source();
+                if(word_param == HSHELL_WINDOWCREATED || word_param == HSHELL_WINDOWREPLACED)
+                {
+                    // Shell-hook LPARAM carries the affected top-level HWND.
+                    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                    self->enqueue_discovered_window(reinterpret_cast<HWND>(long_param));
+                }
                 return 0;
             }
             if(message == WM_DESTROY)
@@ -2724,9 +2729,9 @@ struct Win32Backend::Impl final
                 self->pump_chromium_foreground();
                 return 0;
             }
-            if(message == WM_TIMER && word_param == reconcile_debounce_timer_id)
+            if(message == WM_TIMER && word_param == window_audit_timer_id)
             {
-                self->pump_debounced_reconcile();
+                static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
                 return 0;
             }
             if(message == WM_POWERBROADCAST)
@@ -2804,6 +2809,13 @@ struct Win32Backend::Impl final
             if(self == nullptr || self->is_backend_window(window) || object_id != OBJID_WINDOW
                || child_id != CHILDID_SELF)
             {
+                return;
+            }
+
+            if(event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW
+               || event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_UNCLOAKED)
+            {
+                self->enqueue_discovered_window(window);
                 return;
             }
 
@@ -2984,6 +2996,10 @@ struct Win32Backend::Impl final
 
             if(event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND)
             {
+                if(event == EVENT_SYSTEM_MINIMIZEEND)
+                {
+                    self->enqueue_discovered_window(window);
+                }
                 if(const auto id = self->windows.known_id_for(window))
                 {
                     static_cast<void>(self->enqueue(
@@ -3033,7 +3049,7 @@ struct Win32Backend::Impl final
                 return;
             }
 
-            self->request_reconcile_from_noisy_source();
+            yucca::logging::log("hook.event", "ignored=0x{:08x}", event);
         }
         catch(const std::exception& exception)
         {
@@ -3170,6 +3186,21 @@ struct Win32Backend::Impl final
             EVENT_OBJECT_DESTROY,
             &Impl::win_event_proc
         );
+        show_events = WinEventSubscription::subscribe(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            &Impl::win_event_proc
+        );
+        name_events = WinEventSubscription::subscribe(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            &Impl::win_event_proc
+        );
+        uncloak_events = WinEventSubscription::subscribe(
+            EVENT_OBJECT_UNCLOAKED,
+            EVENT_OBJECT_UNCLOAKED,
+            &Impl::win_event_proc
+        );
         foreground_events = WinEventSubscription::subscribe(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -3195,6 +3226,16 @@ struct Win32Backend::Impl final
             EVENT_SYSTEM_DESKTOPSWITCH,
             &Impl::desktop_switch_proc
         );
+        if(SetTimer(
+               message_window.native_handle(),
+               window_audit_timer_id,
+               window_audit_interval_ms,
+               nullptr
+           )
+           == 0)
+        {
+            throw std::runtime_error{last_error_message("failed to start window audit timer")};
+        }
         command_pipe.start(message_window.native_handle(), event_queue);
         active_instance_rollback.release();
     }
@@ -3210,6 +3251,7 @@ struct Win32Backend::Impl final
             // chrome restoration first means the user sees windows return
             // to normal even if pipe teardown stalls.
             restore_all_chrome();
+            static_cast<void>(KillTimer(message_window.native_handle(), window_audit_timer_id));
             command_pipe.stop();
             affinity.assert_current();
             {
@@ -3501,6 +3543,17 @@ std::expected<std::optional<std::string>, platform::BackendError> Win32Backend::
     auto result = m_impl->virtual_desktops.ensure_and_resolve_current_workspace(workspaces);
     yucca::logging::log("bk.current_native_workspace.exit");
     return result;
+}
+
+std::expected<std::optional<std::string>, platform::BackendError> Win32Backend::
+    native_workspace_for_window(core::WindowId window)
+{
+    const auto native = m_impl->windows.resolve(window);
+    if(!native)
+    {
+        return std::optional<std::string>{};
+    }
+    return m_impl->virtual_desktops.workspace_for_window(native->native_handle());
 }
 
 std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Win32Backend::

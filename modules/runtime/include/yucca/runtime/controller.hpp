@@ -88,6 +88,10 @@ private:
         std::span<const core::Effect> effects
     );
 
+    [[nodiscard]] std::expected<void, RuntimeError> handle_discovered_window(
+        const core::WindowDiscoveredEvent& discovered
+    );
+
     [[nodiscard]] std::expected<void, RuntimeError> apply_current_layout(
         bool force = false,
         bool sync_workspaces = true
@@ -243,8 +247,6 @@ private:
     static constexpr int focus_intent_max_reenforcements{1};
     bool m_initialized{false};
     bool m_exit_requested{false};
-    bool m_layout_reapply_pending{false};
-    bool m_layout_reapply_force{false};
     std::vector<RuntimeDiagnostic> m_diagnostics;
     /// Per-managed-window count of consecutive reconciles in which the
     /// backend did NOT include the window in `enumerate_windows`. The

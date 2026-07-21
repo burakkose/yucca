@@ -8,7 +8,9 @@
 /// `GetMessage` loop drains the queue without polling. Each connection
 /// is single-shot (`PIPE_TYPE_MESSAGE` + max-bounded payload); the
 /// server loop creates one pipe instance per client to keep the
-/// daemon's reconnect path stateless. Lifetime is owned by
+/// daemon's reconnect path stateless. The server keeps each endpoint connected
+/// until the client consumes its response and closes, using a stop-cancellable
+/// wait so acknowledgement delivery cannot make daemon shutdown hang. Lifetime is owned by
 /// `Win32Backend::Impl`; `start` may only be called once, and `stop`
 /// (called from the destructor) is idempotent.
 

@@ -19,6 +19,22 @@ bool EventQueue::try_push(core::Event event) noexcept
 {
     try
     {
+        if(const auto* discovered = std::get_if<core::WindowDiscoveredEvent>(&event))
+        {
+            const std::scoped_lock lock{m_mutex};
+            if(!m_events.empty())
+            {
+                const auto* existing = std::get_if<core::WindowDiscoveredEvent>(&m_events.back());
+                if(existing != nullptr && existing->window == discovered->window)
+                {
+                    m_events.back() = std::move(event);
+                    return true;
+                }
+            }
+            m_events.push_back(std::move(event));
+            return true;
+        }
+
         if(std::holds_alternative<core::ReconcileRequestedEvent>(event))
         {
             // Reconcile coalescing: at most one reconcile in flight. If the

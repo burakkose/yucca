@@ -164,6 +164,12 @@ concept BackendLike = requires(
         backend.current_native_workspace(workspace_desktops)
     } -> std::same_as<std::expected<std::optional<std::string>, BackendError>>;
 
+    /// Returns the native workspace currently containing one known window.
+    /// Empty means the backend cannot resolve native membership.
+    {
+        backend.native_workspace_for_window(window)
+    } -> std::same_as<std::expected<std::optional<std::string>, BackendError>>;
+
     /// Applies a complete placement snapshot. Partial failures are reported.
     {
         backend.apply_layout(placements, layout_options)

@@ -9,6 +9,165 @@
 namespace yucca::runtime
 {
 template<platform::BackendLike Backend>
+std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_discovered_window(
+    const core::WindowDiscoveredEvent& discovered
+)
+{
+    if(m_dropped_after_kill_ignored.contains(discovered.window))
+    {
+        return {};
+    }
+
+    const auto focus_before = m_layout.focused_window();
+    if(m_layout.is_managed(discovered.window))
+    {
+        m_last_window_facts[discovered.window] = CachedWindowFacts{
+            .title = discovered.facts.title,
+            .class_name = discovered.facts.class_name,
+            .process_name = discovered.facts.process_name,
+        };
+        m_consecutive_missing_reconciles.erase(discovered.window);
+        if(!discovered.facts.cloaked)
+        {
+            m_consecutive_cloaked_on_active.erase(discovered.window);
+        }
+        if(!core::matches_ignored_title_signature(discovered.facts))
+        {
+            return {};
+        }
+
+        note(
+            "auto-forgetting W" + std::to_string(discovered.window.value()) + " '"
+            + discovered.facts.title + "' class=" + discovered.facts.class_name
+            + ": now matches a known floating-overlay signature after the host app renamed it"
+        );
+        m_layout.remove_window(discovered.window);
+        clear_pending_focus(discovered.window);
+        m_consecutive_cloaked_on_active.erase(discovered.window);
+        m_intended_workspace_for_window.erase(discovered.window);
+        m_consecutive_missing_reconciles.erase(discovered.window);
+        m_reconciles_since_kill_attempt.erase(discovered.window);
+        m_last_window_facts.erase(discovered.window);
+        m_dropped_after_kill_ignored.insert(discovered.window);
+        m_workspace_sync_dirty = true;
+
+        auto applied = apply_current_layout();
+        if(applied && m_initialized && m_layout.focused_window() != focus_before)
+        {
+            focus_active_window(FocusIntentPolicy::debounce_os_bounce);
+        }
+        return applied;
+    }
+
+    const auto decision = core::classify_window(
+        discovered.facts,
+        core::ClassificationOptions{
+            .defer_minimized_as_pending = m_first_reconcile_done,
+        }
+    );
+    const bool managed = decision.disposition == core::WindowDisposition::managed_tiled
+                      || decision.disposition == core::WindowDisposition::managed_floating;
+    auto workspace_hint = discovered.workspace_hint;
+    if((managed || decision.disposition == core::WindowDisposition::pending)
+       && !m_intended_workspace_for_window.contains(discovered.window))
+    {
+        if(!workspace_hint)
+        {
+            auto native_workspace = m_backend.native_workspace_for_window(discovered.window);
+            if(!native_workspace)
+            {
+                note(
+                    "native workspace probe failed for W"
+                    + std::to_string(discovered.window.value()) + ": "
+                    + native_workspace.error().message
+                );
+            }
+            else
+            {
+                workspace_hint = std::move(*native_workspace);
+            }
+        }
+        std::string initial_workspace = workspace_hint && !workspace_hint->empty()
+                                          ? *workspace_hint
+                                          : std::string{m_layout.active_workspace()};
+        if(!initial_workspace.empty())
+        {
+            m_intended_workspace_for_window.emplace(
+                discovered.window,
+                std::move(initial_workspace)
+            );
+        }
+    }
+    if(!managed)
+    {
+        return {};
+    }
+
+    const auto plan = detail::insertion_plan_for(
+        m_config,
+        discovered.facts,
+        !m_options.strict_tiling
+            && decision.disposition == core::WindowDisposition::managed_floating
+    );
+    const bool floating = m_options.strict_tiling ? false : plan.floating;
+
+    std::string_view workspace_name;
+    if(plan.workspace_name)
+    {
+        workspace_name = *plan.workspace_name;
+    }
+    else if(
+        const auto intended = m_intended_workspace_for_window.find(discovered.window);
+        intended != m_intended_workspace_for_window.end() && !intended->second.empty()
+    )
+    {
+        workspace_name = intended->second;
+    }
+    else if(workspace_hint && !workspace_hint->empty())
+    {
+        workspace_name = *workspace_hint;
+    }
+
+    auto inserted = m_layout.insert_window(discovered.window, floating, workspace_name);
+    if(!inserted)
+    {
+        note("failed to manage window: " + inserted.error().message);
+        return {};
+    }
+
+    note(
+        "managed W" + std::to_string(discovered.window.value()) + " '" + discovered.facts.title
+        + "' class=" + discovered.facts.class_name + " process=" + discovered.facts.process_name
+        + " workspace='"
+        + (workspace_name.empty() ? std::string{m_layout.active_workspace()}
+                                  : std::string{workspace_name})
+        + "'"
+    );
+    m_last_window_facts[discovered.window] = CachedWindowFacts{
+        .title = discovered.facts.title,
+        .class_name = discovered.facts.class_name,
+        .process_name = discovered.facts.process_name,
+    };
+    if(plan.border_style_override || plan.border_width_override)
+    {
+        m_layout.set_window_border_override(
+            discovered.window,
+            plan.border_style_override,
+            plan.border_width_override
+        );
+    }
+    m_intended_workspace_for_window.erase(discovered.window);
+    m_workspace_sync_dirty = true;
+
+    auto applied = apply_current_layout();
+    if(applied && m_initialized && m_layout.focused_window() != focus_before)
+    {
+        focus_active_window(FocusIntentPolicy::debounce_os_bounce);
+    }
+    return applied;
+}
+
+template<platform::BackendLike Backend>
 std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_windows()
 {
     // Snapshot the active workspace's focused window BEFORE any model
@@ -44,20 +203,11 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
     int pending_count = 0;
     int reused_count = 0;
     std::vector<std::string> rejection_reasons;
-    // Cloaked-leftover auto-cleanup threshold. Set to 10 reconciles so
-    // transient cloaks (e.g., during workspace-switch animations
-    // before the OS has finished un-cloaking the new active desktop's
-    // windows) don't false-fire. At typical reconcile cadence this
-    // is roughly 1 second of "should-be-visible but is cloaked"
-    // before we conclude the window is stuck and forget it.
-    constexpr int cloaked_leftover_threshold = 10;
-    // Kill-debounce threshold: how many reconciles to wait after the
-    // user invoked `kill` on a window before concluding the window's
-    // HWND silently ignores `WM_CLOSE` and auto-forgetting it. Matched
-    // to `cloaked_leftover_threshold` (~1 second of reconcile cadence)
-    // so the wait feels instantaneous to the user while still giving
-    // well-behaved windows time to acknowledge the close.
-    constexpr int kill_ignored_threshold = 10;
+    // Recovery audits run once per second. Two consecutive observations
+    // preserve roughly one second of grace without stretching cleanup to ten
+    // seconds under the bounded audit cadence.
+    constexpr int cloaked_leftover_threshold = 2;
+    constexpr int kill_ignored_threshold = 2;
     std::vector<core::WindowId> auto_forgotten_leftovers;
     // Subset of `auto_forgotten_leftovers` that came specifically from
     // the kill-debounce heuristic. These get hard-ignored on future
@@ -460,7 +610,7 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::reconcile_wi
     // reconciles in a row. Real destroys arrive via WindowDestroyedEvent
     // and are handled there, so this counter is purely a safety net
     // for catalog inconsistencies (which should be rare).
-    constexpr int reconcile_missing_threshold = 10;
+    constexpr int reconcile_missing_threshold = 2;
     int removed_due_to_missing_threshold = 0;
     for(const auto window : currently_managed)
     {

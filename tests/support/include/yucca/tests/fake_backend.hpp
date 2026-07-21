@@ -192,6 +192,12 @@ public:
         return std::optional<std::string>{};
     }
 
+    [[nodiscard]] std::expected<std::optional<std::string>, yucca::platform::BackendError>
+    native_workspace_for_window(yucca::core::WindowId /*window*/)
+    {
+        return std::optional<std::string>{};
+    }
+
     [[nodiscard]] std::
         expected<std::vector<yucca::platform::PlacementResult>, yucca::platform::BackendError>
         apply_layout(

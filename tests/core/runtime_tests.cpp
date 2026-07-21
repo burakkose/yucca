@@ -113,6 +113,7 @@ struct FakeBackendState final
     int apply_layout_count{};
     int enumerate_windows_count{};
     int enumerate_monitors_count{};
+    int native_workspace_query_count{};
 };
 
 class FakeBackend final
@@ -222,6 +223,15 @@ public:
     )
     {
         return std::optional<std::string>{};
+    }
+
+    [[nodiscard]] std::expected<std::optional<std::string>, BackendError>
+    native_workspace_for_window(WindowId window)
+    {
+        ++m_state.native_workspace_query_count;
+        const auto snapshot = std::ranges::find(m_state.windows, window, &NativeWindowSnapshot::id);
+        return snapshot == m_state.windows.end() ? std::optional<std::string>{}
+                                                 : snapshot->workspace_hint;
     }
 
     [[nodiscard]] std::expected<std::vector<PlacementResult>, BackendError> apply_layout(
@@ -1166,15 +1176,24 @@ bindsym $mod+2 workspace $ws2
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(first_runtime_window));
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(second_runtime_window));
 
-    // Mark the second window cloaked while it's on the active
-    // workspace. Drive enough reconciles to cross the auto-forget
-    // threshold (10 consecutive cloaked-on-active observations) and
-    // assert it gets forgotten.
+    // One cloaked observation followed by a targeted uncloak must reset
+    // recovery state. A later cloak gets a fresh grace interval.
     backend.state().windows[1].facts.cloaked = true;
-    for(int i = 0; i < 15; ++i)
-    {
-        YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
-    }
+    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = second_runtime_window,
+                                  .facts = normal_window("leftover"),
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
+    YUCCA_EXPECT_TRUE(controller.layout().is_managed(second_runtime_window));
+
+    // The second consecutive cloaked audit now crosses the debounce threshold.
+    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     YUCCA_EXPECT_TRUE(!controller.layout().is_managed(second_runtime_window));
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("auto-forgetting leftover"));
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(first_runtime_window));
@@ -1365,11 +1384,21 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
     // Simulate Teams renaming the first window into the sharing-bar
     // signature: same WindowId, same HWND, new title.
     backend.state().windows.front().facts.title = "Sharing control bar | Microsoft Teams";
-    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
+    const auto enumerations_before_rename = backend.state().enumerate_windows_count;
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = first_runtime_window,
+                                  .facts = backend.state().windows.front().facts,
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
     YUCCA_EXPECT_TRUE(!controller.layout().is_managed(first_runtime_window));
     // The unrelated Calendar window is untouched.
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(second_runtime_window));
     YUCCA_EXPECT_TRUE(diagnostics.str().contains("renamed it"));
+    YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, enumerations_before_rename);
 
     // Teams routinely renames the HWND back to a non-matching title
     // (the toolbar comes and goes as the user toggles sharing). The
@@ -1380,7 +1409,15 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
     backend.state().windows.front().facts.title = "Microsoft Teams";
     for(int i = 0; i < 5; ++i)
     {
-        YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
+        YUCCA_EXPECT_TRUE(controller
+                              .handle_event(
+                                  WindowDiscoveredEvent{
+                                      .window = first_runtime_window,
+                                      .facts = backend.state().windows.front().facts,
+                                      .workspace_hint = std::nullopt,
+                                  }
+                              )
+                              .has_value());
         YUCCA_EXPECT_TRUE(!controller.layout().is_managed(first_runtime_window));
     }
 
@@ -1405,7 +1442,15 @@ YUCCA_TEST(runtime_auto_forgets_window_renamed_into_ignore_signature)
             .workspace_hint = std::nullopt,
         }
     );
-    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = first_runtime_window,
+                                  .facts = backend.state().windows.front().facts,
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
     YUCCA_EXPECT_TRUE(controller.layout().is_managed(first_runtime_window));
 
     std::filesystem::remove(config_path);
@@ -1884,9 +1929,7 @@ bindsym $mod+1 workspace 1
     // A follow-up reconcile changes nothing in the model, so the only
     // thing that can force another sync is the dirty flag the unrevertable
     // failed move must have left set. A blessed snapshot would skip it.
-    YUCCA_EXPECT_TRUE(
-        controller.handle_event(WindowDiscoveredEvent{.window = first_runtime_window}).has_value()
-    );
+    YUCCA_EXPECT_TRUE(controller.handle_event(ReconcileRequestedEvent{}).has_value());
     YUCCA_EXPECT_TRUE(backend.state().synced_workspace_batches.size() > syncs_after_init);
 
     std::filesystem::remove(config_path);
@@ -2437,7 +2480,11 @@ YUCCA_TEST(runtime_discovery_focuses_new_window_and_burst_does_not_repeat)
         }
     );
     backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+        WindowDiscoveredEvent{
+            .window = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
     );
     backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{.force = true});
@@ -2453,6 +2500,175 @@ YUCCA_TEST(runtime_discovery_focuses_new_window_and_burst_does_not_repeat)
     YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), third_runtime_window);
     YUCCA_EXPECT_TRUE(!backend.state().applied_placements.empty());
     YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_discovery_updates_one_window_without_global_enumeration)
+{
+    const auto config_path = unique_config_path("yucca-runtime-incremental-discovery-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    const auto enumerations_after_startup = backend.state().enumerate_windows_count;
+
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = third_runtime_window,
+                                  .facts = normal_window("three"),
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
+
+    YUCCA_EXPECT_TRUE(controller.layout().is_managed(third_runtime_window));
+    for(int i = 0; i < 50; ++i)
+    {
+        YUCCA_EXPECT_TRUE(controller
+                              .handle_event(
+                                  WindowDiscoveredEvent{
+                                      .window = third_runtime_window,
+                                      .facts = normal_window("three"),
+                                      .workspace_hint = std::nullopt,
+                                  }
+                              )
+                              .has_value());
+    }
+    YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, enumerations_after_startup);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_discovery_resolves_native_workspace_outside_callback)
+{
+    const auto config_path = unique_config_path("yucca-runtime-discovery-workspace-test");
+    write_config(
+        config_path,
+        R"(bindsym Mod1+1 workspace 1:Main
+bindsym Mod1+3 workspace 3:Code
+)"
+    );
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::string{"3:Code"},
+        }
+    );
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = third_runtime_window,
+                                  .facts = normal_window("three"),
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
+
+    const auto* code_sync = find_synced_workspace(backend.state().synced_workspaces, "3:Code");
+    YUCCA_EXPECT_TRUE(code_sync != nullptr);
+    if(code_sync != nullptr)
+    {
+        YUCCA_EXPECT_TRUE(contains_window(code_sync->windows, third_runtime_window));
+    }
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_pending_discovery_retries_with_fresh_facts)
+{
+    const auto config_path = unique_config_path("yucca-runtime-incremental-pending-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    const auto enumerations_after_startup = backend.state().enumerate_windows_count;
+
+    auto pending_facts = normal_window("three");
+    pending_facts.minimized = true;
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = third_runtime_window,
+                                  .facts = std::move(pending_facts),
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_TRUE(!controller.layout().is_managed(third_runtime_window));
+
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = third_runtime_window,
+                                  .facts = normal_window("three"),
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_TRUE(controller.layout().is_managed(third_runtime_window));
+    YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, enumerations_after_startup);
+    YUCCA_EXPECT_EQ(backend.state().native_workspace_query_count, 1);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_recovery_reconcile_discovers_missed_window)
+{
+    const auto config_path = unique_config_path("yucca-runtime-recovery-audit-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    const auto enumerations_after_startup = backend.state().enumerate_windows_count;
+
+    backend.state().windows.push_back(
+        NativeWindowSnapshot{
+            .id = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
+    );
+    backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    YUCCA_EXPECT_TRUE(controller.layout().is_managed(third_runtime_window));
+    YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, enumerations_after_startup + 1);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_exit_overtakes_recovery_reconcile)
+{
+    const auto config_path = unique_config_path("yucca-runtime-exit-priority-test");
+    write_config(config_path, "bindsym Mod4+r reload\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    const auto enumerations_after_startup = backend.state().enumerate_windows_count;
+
+    backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
+    backend.state().queued_events.emplace_back(ExitRequestedEvent{});
+    YUCCA_EXPECT_TRUE(controller.run_once().has_value());
+
+    YUCCA_EXPECT_TRUE(controller.exit_requested());
+    YUCCA_EXPECT_EQ(backend.state().enumerate_windows_count, enumerations_after_startup);
 
     std::filesystem::remove(config_path);
 }
@@ -2512,7 +2728,11 @@ YUCCA_TEST(runtime_discovery_focus_intent_repushes_on_os_bounce)
         }
     );
     backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+        WindowDiscoveredEvent{
+            .window = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
     );
     // Simulate the OS bounce: a hook-driven WindowFocusedEvent for
     // the previously-focused window arrives right after the discovery
@@ -2563,7 +2783,11 @@ YUCCA_TEST(runtime_discovery_focus_intent_accepts_repeat_bounce)
         }
     );
     backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+        WindowDiscoveredEvent{
+            .window = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
     );
     backend.state().queued_events.emplace_back(
         WindowFocusedEvent{
@@ -2616,7 +2840,11 @@ YUCCA_TEST(runtime_focus_intent_stale_target_event_does_not_disarm)
         }
     );
     backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+        WindowDiscoveredEvent{
+            .window = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
     );
     backend.state().queued_events.emplace_back(
         WindowFocusedEvent{
@@ -2669,7 +2897,11 @@ YUCCA_TEST(runtime_focus_intent_destroyed_target_clears_intent)
         }
     );
     backend.state().queued_events.emplace_back(
-        WindowDiscoveredEvent{.window = third_runtime_window}
+        WindowDiscoveredEvent{
+            .window = third_runtime_window,
+            .facts = normal_window("three"),
+            .workspace_hint = std::nullopt,
+        }
     );
     backend.state().queued_events.emplace_back(
         WindowDestroyedEvent{.window = third_runtime_window}
@@ -2727,9 +2959,15 @@ YUCCA_TEST(runtime_handles_discovered_exit_command_and_empty_poll_events)
     WindowManagerController controller{backend, options_for(config_path), diagnostics};
     YUCCA_EXPECT_TRUE(controller.initialize().has_value());
 
-    YUCCA_EXPECT_TRUE(
-        controller.handle_event(WindowDiscoveredEvent{.window = WindowId{777}}).has_value()
-    );
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowDiscoveredEvent{
+                                  .window = WindowId{777},
+                                  .facts = WindowFacts{},
+                                  .workspace_hint = std::nullopt,
+                              }
+                          )
+                          .has_value());
     YUCCA_EXPECT_TRUE(
         controller.handle_event(
                       CommandReceivedEvent{.command = Command{ReloadCommand{}}}
@@ -2878,6 +3116,7 @@ YUCCA_TEST(runtime_coalesces_reapply_bursts_but_preserves_later_forced_reapply)
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{});
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{});
     backend.state().queued_events.emplace_back(LayoutReapplyRequestedEvent{});
+    backend.state().queued_events.emplace_back(ReconcileRequestedEvent{});
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().apply_layout_count, initialized_applications + 1);
 

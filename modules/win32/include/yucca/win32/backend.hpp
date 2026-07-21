@@ -63,6 +63,9 @@ public:
     [[nodiscard]] std::expected<std::optional<std::string>, platform::BackendError>
     current_native_workspace(std::span<const platform::WorkspaceDesktopSnapshot> workspaces);
 
+    [[nodiscard]] std::expected<std::optional<std::string>, platform::BackendError>
+    native_workspace_for_window(core::WindowId window);
+
     [[nodiscard]] std::expected<std::vector<platform::PlacementResult>, platform::BackendError>
     apply_layout(std::span<const core::Placement> placements, platform::LayoutApplyOptions options);
 

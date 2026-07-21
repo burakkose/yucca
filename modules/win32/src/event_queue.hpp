@@ -20,6 +20,10 @@
 /// new reconciles arriving while one is being processed are accepted (we
 /// never lose the "model may have changed" signal), but bursts during the
 /// processing of a single reconcile collapse to one follow-up.
+///
+/// Adjacent WindowDiscoveredEvent instances for the same WindowId coalesce to
+/// the freshest facts. Intervening events are a FIFO barrier: lifecycle facts
+/// must not move across focus, workspace, reload, or another window's discovery.
 
 #include "yucca/core/event.hpp"
 

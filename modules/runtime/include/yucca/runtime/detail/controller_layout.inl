@@ -123,8 +123,6 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
     if(!snapshot_changed)
     {
         prune_applied_placements(m_cached_placements);
-        m_layout_reapply_pending = false;
-        m_layout_reapply_force = false;
         return {};
     }
 
@@ -163,8 +161,6 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::apply_layout
             remember_applied_placement(*placement);
         }
     }
-    m_layout_reapply_pending = false;
-    m_layout_reapply_force = false;
     return {};
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "yucca/core/classification.hpp"
 #include "yucca/core/command.hpp"
 #include "yucca/core/types.hpp"
 
@@ -14,6 +15,9 @@ namespace yucca::core
 struct WindowDiscoveredEvent final
 {
     WindowId window;
+    WindowFacts facts;
+    /// Native workspace membership observed with `facts`, when available.
+    std::optional<std::string> workspace_hint;
 };
 
 /// Event emitted after a managed or pending window disappears.
