@@ -60,6 +60,12 @@ Command execution mutates core state first and returns effects (`ApplyLayout`,
 work. Backend failures become structured errors or events; they do not mutate
 layout state directly.
 
+Focus commands that change the focused window emit the updated placement
+snapshot before the native focus effect. This ordering is required for
+tabbed/stacked containers: the target child must become the visible placement
+and the active title metadata must reach the backend before Windows is asked to
+move foreground focus.
+
 ## Layout model
 
 Workspaces keep an i3-like container tree for tiled placement. The public
@@ -159,6 +165,9 @@ rather than hiding them under daemon ownership.
   focus afterward, so discovery and reload bursts do not steal input.
 - Placement snapshots mark the focused window so the backend can draw a
   thin red focus border independently of layout policy.
+- Keyboard and IPC focus changes apply their updated focus/visibility snapshot
+  before pushing native focus, so split focus chrome and tab/stack active titles
+  cannot wait for a later foreground or reconciliation event.
 - The runtime caches the latest snapshot for navigation and diffs
   model-driven applies against the last successful backend apply.
 - Native drift reapply events stay forceful so tiled windows snap back

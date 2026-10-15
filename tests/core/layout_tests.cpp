@@ -1011,7 +1011,8 @@ YUCCA_TEST(layout_engine_focuses_and_moves_windows_in_logical_order)
 
     auto focus_effects = engine.apply_command(parse_or_throw("focus prev"));
     YUCCA_EXPECT_TRUE(focus_effects.has_value());
-    YUCCA_EXPECT_TRUE(std::holds_alternative<FocusWindowEffect>((*focus_effects)[0]));
+    YUCCA_EXPECT_TRUE(std::holds_alternative<ApplyLayoutEffect>((*focus_effects)[0]));
+    YUCCA_EXPECT_TRUE(std::holds_alternative<FocusWindowEffect>((*focus_effects)[1]));
     YUCCA_EXPECT_EQ(engine.focused_window(), std::optional{second_window});
 
     auto move_effects = engine.apply_command(parse_or_throw("move left"));

@@ -324,7 +324,11 @@ void TabBarOverlay::show(
         info.rectangle.height(),
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING
     );
-    InvalidateRect(m_window, nullptr, TRUE);
+    // Paint the new active segment before returning to the actor loop.
+    // Deferring WM_PAINT to the next pump tick lets a busy WinEvent queue
+    // surface the target window while the old tab title remains highlighted.
+    static_cast<void>(InvalidateRect(m_window, nullptr, FALSE));
+    static_cast<void>(UpdateWindow(m_window));
 }
 
 void TabBarOverlay::hide() noexcept

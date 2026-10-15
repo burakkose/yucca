@@ -57,6 +57,7 @@ std::expected<std::vector<Effect>, Error> LayoutEngine::apply_command(const Comm
             },
             [&](const FocusCommand& focus) -> Result
             {
+                const auto previous_focus = focused_window();
                 switch(focus.target)
                 {
                     case FocusTarget::left:
@@ -90,6 +91,10 @@ std::expected<std::vector<Effect>, Error> LayoutEngine::apply_command(const Comm
                     return std::unexpected{focused.error()};
                 }
                 std::vector<Effect> effects;
+                if(!previous_focus || *previous_focus != *focused)
+                {
+                    effects = layout_effect();
+                }
                 append_focus_effects(effects, *focused);
                 return effects;
             },

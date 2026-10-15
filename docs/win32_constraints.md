@@ -152,6 +152,11 @@ when Windows behavior forces a new invariant.
 - The focused tiled window is indicated by backend-owned no-activate border
   overlays. These overlays are ignored by enumeration and must never become
   managed windows.
+- Tabbed/stacked title bars are backend-owned no-activate overlays driven by the
+  same placement snapshot that exposes the active child. Focus-changing
+  commands apply that snapshot before `SetForegroundWindow`, and the overlay
+  paints the new active segment synchronously on its owning pump thread so a
+  busy WinEvent queue cannot leave the previous title highlighted.
 - Win32 callbacks must not throw across the OS callback boundary. Callback code
   catches failures, emits diagnostics through safe channels, and queues typed
   events only through non-throwing enqueue paths.

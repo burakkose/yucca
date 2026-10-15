@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -869,6 +870,69 @@ bindsym $mod+Shift+q kill
     YUCCA_EXPECT_TRUE(controller.run_once().has_value());
     YUCCA_EXPECT_EQ(backend.state().killed_windows.size(), std::size_t{1});
     YUCCA_EXPECT_EQ(backend.state().killed_windows[0], second_runtime_window);
+
+    std::filesystem::remove(config_path);
+}
+
+YUCCA_TEST(runtime_tabbed_focus_hotkey_applies_active_tab_before_native_focus)
+{
+    const auto config_path = unique_config_path("yucca-runtime-tabbed-focus-test");
+    write_config(
+        config_path,
+        R"(bindsym Mod4+t layout tabbed
+bindsym Mod4+h focus left
+)"
+    );
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              HotkeyPressedEvent{
+                                  .binding = "Mod4+t",
+                                  .foreground_window = std::nullopt,
+                              }
+                          )
+                          .has_value());
+
+    const int applies_before_focus = backend.state().apply_layout_count;
+    backend.state().applied_placements.clear();
+    backend.state().focused_windows.clear();
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              HotkeyPressedEvent{
+                                  .binding = "Mod4+h",
+                                  .foreground_window = std::nullopt,
+                              }
+                          )
+                          .has_value());
+
+    YUCCA_EXPECT_EQ(backend.state().apply_layout_count, applies_before_focus + 1);
+    const auto* const first =
+        find_placement(backend.state().applied_placements, first_runtime_window);
+    const auto* const second =
+        find_placement(backend.state().applied_placements, second_runtime_window);
+    YUCCA_EXPECT_TRUE(first != nullptr);
+    YUCCA_EXPECT_TRUE(second != nullptr);
+    if(first != nullptr)
+    {
+        YUCCA_EXPECT_TRUE(first->visible);
+        YUCCA_EXPECT_TRUE(first->focused);
+        YUCCA_EXPECT_TRUE(first->tab_bar.has_value());
+        if(first->tab_bar)
+        {
+            YUCCA_EXPECT_EQ(first->tab_bar->active_index, std::uint16_t{0});
+        }
+    }
+    if(second != nullptr)
+    {
+        YUCCA_EXPECT_TRUE(!second->visible);
+        YUCCA_EXPECT_TRUE(!second->focused);
+    }
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{1});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), first_runtime_window);
 
     std::filesystem::remove(config_path);
 }
@@ -1801,8 +1865,8 @@ bindsym $mod+h focus left
                           .has_value());
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(backend.state().synced_workspace_batches.size(), syncs_before_focus);
-    YUCCA_EXPECT_EQ(backend.state().apply_layout_count, applies_before_focus);
-    YUCCA_EXPECT_TRUE(backend.state().applied_placements.empty());
+    YUCCA_EXPECT_EQ(backend.state().apply_layout_count, applies_before_focus + 1);
+    YUCCA_EXPECT_EQ(backend.state().applied_placements.size(), std::size_t{3});
     YUCCA_EXPECT_EQ(controller.layout().active_workspace(), std::string_view{"2:Internet"});
     YUCCA_EXPECT_EQ(controller.layout().focused_window(), std::optional{second_runtime_window});
     YUCCA_EXPECT_EQ(backend.state().focused_windows.back(), second_runtime_window);

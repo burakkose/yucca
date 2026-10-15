@@ -2,6 +2,22 @@
 
 ## Outcome
 
+Latest stability pass (2026-10-14):
+
+- Fixed keyboard/IPC focus transitions so a changed focus emits and applies the
+  new placement snapshot before native focus is pushed. Tabbed and stacked
+  containers now expose the target child and update `TabBarInfo::active_index`
+  immediately instead of waiting for an unrelated reapply/reconcile event.
+- Made the Win32 tab/stack title overlay paint the new active segment in the
+  same actor turn after positioning it, rather than leaving the old title
+  highlighted until the next bounded message-pump pass.
+- Preserved the lightweight path for no-op focus commands: an unchanged focused
+  window still emits only the focus effect and does not compute/apply a new
+  snapshot.
+- Extended focus effect, runtime hotkey, tabbed, and stacked regression coverage.
+
+Prior native-interaction handoff:
+
 Continued and validated the current native-interaction change set.
 
 - Added native resize completion as a typed core event and runtime path that
@@ -49,6 +65,23 @@ Continued and validated the current native-interaction change set.
 
 ## Evidence
 
+- Current Windows test command:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 test`
+  passed (`1/1` CTest; the pre-fix run failed only the two new focus regressions).
+- Current formatting/static-analysis commands:
+  `.\build.ps1 format-check` and `.\build.ps1 analyze` both passed with no
+  diagnostics.
+- Current sanitizer command: `.\build.ps1 ubsan` passed (`1/1` CTest) with no
+  sanitizer diagnostics.
+- Current focus regression coverage:
+  `focus_command_emits_updated_collapsed_snapshot_before_native_focus` verifies
+  both `tabbed` and `stacked` snapshots precede `FocusWindowEffect`;
+  `runtime_tabbed_focus_hotkey_applies_active_tab_before_native_focus` verifies
+  the runtime applies the target-visible snapshot during the hotkey turn.
+- Current focus benchmark:
+  `build\windows-clang\bin\yucca_interaction_benchmarks.exe` measured
+  `core.directional_focus` at 28,803.4 ns/iteration over 20,000 iterations with
+  16 windows, including the new snapshot generation.
 - Build command: `cmake --build --preset dev --parallel 2`
 - Release build command: `cmake --preset release` and
   `cmake --build --preset release --parallel 2`
@@ -59,10 +92,11 @@ Continued and validated the current native-interaction change set.
   insertion into a focused parent container, stale-scope recovery, and tree
   normalization after removal.
 - Added regression coverage for user-visible workspace membership, active
-  workspace, focused window, visibility, no extra workspace sync/apply on
-  same-workspace focus navigation, deferred native workspace focus, and
-  minimized/fullscreen clearing when focus changes, deferred activation restores
-  a minimized window, or a new window takes focus.
+  workspace, focused window, visibility, no extra workspace sync during
+  same-workspace focus navigation, immediate focus-only placement apply,
+  deferred native workspace focus, and minimized/fullscreen clearing when focus
+  changes, deferred activation restores a minimized window, or a new window
+  takes focus.
 - Formatting command:
   `cmake --build --preset dev --target format-check --parallel 2`
 - Benchmark command: `build\dev\bin\yucca_interaction_benchmarks.exe`
@@ -80,6 +114,8 @@ Continued and validated the current native-interaction change set.
 
 ## Reported issue coverage
 
+- Delayed tab/stack title indication: covered by the focus-effect ordering tests,
+  runtime hotkey placement assertion, and same-turn Win32 overlay repaint.
 - Move-to-workspace/desktop sync: covered by runtime tests that assert moved
   windows land in the target workspace, inactive source windows stay hidden, and
   later same-workspace focus navigation does not resync desktops or restore stale
@@ -108,6 +144,14 @@ Continued and validated the current native-interaction change set.
 
 ## Changed files
 
+- `modules/core/src/layout_commands.cpp`
+- `modules/win32/src/tab_bar_overlay.cpp`
+- `tests/core/layout_tests.cpp`
+- `tests/core/tree_snapshot_tests.cpp`
+- `tests/core/runtime_tests.cpp`
+- `docs/architecture.md`
+- `docs/win32_constraints.md`
+- `docs/development/agent_handoff.md`
 - `modules/core/include/yucca/core/event.hpp`
 - `modules/core/include/yucca/core/layout.hpp`
 - `modules/core/src/command.cpp`
@@ -141,4 +185,3 @@ Continued and validated the current native-interaction change set.
   benchmarks were in the microsecond range; remaining latency is expected to be
   in COM desktop sync, per-window desktop membership checks, or OS-controlled
   desktop switch animation.
-

@@ -20,6 +20,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -386,23 +387,70 @@ YUCCA_TEST(focus_command_emits_unfocus_then_focus_pair_when_focus_shifts)
     insert_managed(engine, window_c);
 
     // Prime the engine's last-emitted-focus tracking by running an
-    // initial focus command. The first emission should be a single
-    // FocusWindowEffect because there is no prior focus the backend
-    // has been told about.
+    // initial focus command. The updated layout snapshot must be
+    // applied before the native focus push so collapsed containers
+    // expose the target window and focus chrome updates immediately.
     auto first =
         engine.apply_command(yucca::core::Command{FocusCommand{.target = FocusTarget::left}});
     YUCCA_EXPECT_TRUE(first.has_value());
-    YUCCA_EXPECT_EQ(first->size(), std::size_t{1});
-    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::FocusWindowEffect>(first->front()));
+    YUCCA_EXPECT_EQ(first->size(), std::size_t{2});
+    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::ApplyLayoutEffect>((*first)[0]));
+    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::FocusWindowEffect>((*first)[1]));
 
-    // A subsequent focus to a different window emits the unfocus +
-    // focus pair in order.
+    // A subsequent focus to a different window emits the updated
+    // snapshot followed by the unfocus + focus pair in order.
     auto second =
         engine.apply_command(yucca::core::Command{FocusCommand{.target = FocusTarget::right}});
     YUCCA_EXPECT_TRUE(second.has_value());
-    YUCCA_EXPECT_EQ(second->size(), std::size_t{2});
-    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::UnfocusWindowEffect>((*second)[0]));
-    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::FocusWindowEffect>((*second)[1]));
+    YUCCA_EXPECT_EQ(second->size(), std::size_t{3});
+    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::ApplyLayoutEffect>((*second)[0]));
+    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::UnfocusWindowEffect>((*second)[1]));
+    YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::FocusWindowEffect>((*second)[2]));
+}
+
+YUCCA_TEST(focus_command_emits_updated_collapsed_snapshot_before_native_focus)
+{
+    for(const auto layout : std::array{ContainerLayout::tabbed, ContainerLayout::stacked})
+    {
+        LayoutEngine engine{snapshot_work_area};
+        insert_managed(engine, window_a);
+        insert_managed(engine, window_b);
+        apply(engine, LayoutCommand{.layout = layout});
+
+        auto effects = engine.apply_command(
+            yucca::core::Command{FocusCommand{.target = FocusTarget::previous}}
+        );
+        YUCCA_EXPECT_TRUE(effects.has_value());
+        if(!effects)
+        {
+            continue;
+        }
+
+        YUCCA_EXPECT_EQ(effects->size(), std::size_t{2});
+        YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::ApplyLayoutEffect>((*effects)[0]));
+        YUCCA_EXPECT_TRUE(std::holds_alternative<yucca::core::FocusWindowEffect>((*effects)[1]));
+        if(!std::holds_alternative<yucca::core::ApplyLayoutEffect>((*effects)[0]))
+        {
+            continue;
+        }
+
+        const auto& placements = std::get<yucca::core::ApplyLayoutEffect>((*effects)[0]).placements;
+        YUCCA_EXPECT_EQ(placements.size(), std::size_t{2});
+        YUCCA_EXPECT_EQ(placements[0].window, window_a);
+        YUCCA_EXPECT_TRUE(placements[0].visible);
+        YUCCA_EXPECT_TRUE(placements[0].focused);
+        const auto& tab_bar = placements[0].tab_bar;
+        YUCCA_EXPECT_TRUE(tab_bar.has_value());
+        if(!tab_bar)
+        {
+            continue;
+        }
+        YUCCA_EXPECT_EQ(tab_bar->active_index, std::uint16_t{0});
+        YUCCA_EXPECT_EQ(tab_bar->layout, layout);
+        YUCCA_EXPECT_EQ(placements[1].window, window_b);
+        YUCCA_EXPECT_TRUE(!placements[1].visible);
+        YUCCA_EXPECT_EQ(std::get<yucca::core::FocusWindowEffect>((*effects)[1]).window, window_a);
+    }
 }
 
 YUCCA_TEST(focus_pair_skips_unfocus_when_previous_focus_no_longer_managed)
