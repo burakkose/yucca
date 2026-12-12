@@ -21,10 +21,10 @@
     #include <cwctype>
     #include <exception>
     #include <expected>
+    #include <format>
     #include <memory>
     #include <mutex>
     #include <optional>
-    #include <print>
     #include <span>
     #include <stdexcept>
     #include <string>
@@ -879,14 +879,14 @@ struct Win32Backend::Impl final
             if(!currently_stripped && has_custom_chrome(window))
             {
                 windows_with_custom_chrome.insert(id.value());
-                std::println(
-                    stderr,
+                const auto message = std::format(
                     "skipping chrome strip for window W{}: app paints "
                     "custom non-client area (Chrome/Electron/Office/WinUI "
                     "pattern); use `for_window [class=\"...\"] border "
-                    "pixel <N>` to force-strip",
+                    "pixel <N>` to force-strip\n",
                     static_cast<unsigned long long>(id.value())
                 );
+                static_cast<void>(std::fputs(message.c_str(), stderr));
                 return false;
             }
         }

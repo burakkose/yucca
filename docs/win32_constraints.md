@@ -160,6 +160,11 @@ when Windows behavior forces a new invariant.
 - Win32 callbacks must not throw across the OS callback boundary. Callback code
   catches failures, emits diagnostics through safe channels, and queues typed
   events only through non-throwing enqueue paths.
+- The Windows daemon links as a GUI-subsystem binary (`WIN32_EXECUTABLE TRUE`),
+  so launches from Explorer or a desktop launcher have no attached console
+  (`STD_ERROR_HANDLE` is null). Diagnostic writes to `stderr` must use
+  non-throwing paths such as `std::fputs(..., stderr)` or `std::cerr`, never
+  throwing C++23 `std::print` or `std::println`.
 - Win32 Virtual Desktop diagnostics are backend-owned counters. They may measure
   COM sync latency and cache hit/move counts, but they must not change core
   layout decisions or become part of the platform-neutral backend contract.

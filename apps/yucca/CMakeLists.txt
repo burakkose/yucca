@@ -12,6 +12,9 @@ target_compile_definitions(
 yucca_apply_project_defaults(yucca_app)
 
 set_target_properties(yucca_app PROPERTIES OUTPUT_NAME yucca)
+if(WIN32)
+    set_target_properties(yucca_app PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 install(
     TARGETS yucca_app

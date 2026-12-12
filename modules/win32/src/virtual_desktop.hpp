@@ -23,8 +23,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <optional>
-#include <print>
 #include <span>
 #include <string>
 #include <string_view>
@@ -642,19 +642,11 @@ private:
         if(!m_shell_com_lost)
         {
             m_shell_com_lost = true;
-            try
-            {
-                std::println(
-                    stderr,
-                    "immersive shell Virtual Desktop COM disconnected "
-                    "(explorer.exe likely restarted); re-acquiring interfaces"
-                );
-            }
-            catch(...) // NOLINT(bugprone-empty-catch)
-            {
-                // Diagnostic only; a stream failure must never escape this
-                // noexcept recovery helper.
-            }
+            static_cast<void>(std::fputs(
+                "immersive shell Virtual Desktop COM disconnected "
+                "(explorer.exe likely restarted); re-acquiring interfaces\n",
+                stderr
+            ));
         }
         reset_immersive_shell_com();
     }
@@ -733,7 +725,9 @@ private:
         if(m_available && m_shell_com_lost)
         {
             m_shell_com_lost = false;
-            std::println(stderr, "immersive shell Virtual Desktop COM re-acquired");
+            static_cast<void>(
+                std::fputs("immersive shell Virtual Desktop COM re-acquired\n", stderr)
+            );
         }
         return m_available;
     }
@@ -1167,13 +1161,13 @@ private:
         if(hr == E_FAIL || hr == E_NOTIMPL || hr == E_NOINTERFACE)
         {
             m_rename_supported = false;
-            std::println(
-                stderr,
+            const auto message = std::format(
                 "desktop rename unavailable on this Windows build "
                 "(hr=0x{:08x}); workspace names will not appear on "
-                "Windows Virtual Desktops",
+                "Windows Virtual Desktops\n",
                 static_cast<unsigned long>(hr)
             );
+            static_cast<void>(std::fputs(message.c_str(), stderr));
         }
         // Other failures (e.g. E_INVALIDARG, RPC_E_DISCONNECTED) are
         // treated as transient: we leave m_rename_supported true so the
