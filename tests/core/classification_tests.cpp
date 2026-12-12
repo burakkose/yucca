@@ -428,3 +428,45 @@ YUCCA_TEST(fullscreen_passthrough_ignores_tiled_wm_stripped_and_shell_windows)
         }
     ));
 }
+
+YUCCA_TEST(classifier_ignores_teams_meeting_compact_view_overlay)
+{
+    auto compact_view = normal_window();
+    compact_view.process_name = "ms-teams.exe";
+    compact_view.class_name = "TeamsWebView";
+    compact_view.title = "Meeting compact view | Meeting with User | Microsoft Teams";
+    compact_view.caption = true;
+    compact_view.resizable = false;
+    YUCCA_EXPECT_EQ(classify_window(compact_view).disposition, WindowDisposition::ignored);
+    YUCCA_EXPECT_TRUE(matches_ignored_title_signature(compact_view));
+
+    // Even if a future Teams build makes Meeting compact view resizable,
+    // the title signature still ignores and auto-forgets it.
+    auto resizable_compact_view = compact_view;
+    resizable_compact_view.resizable = true;
+    YUCCA_EXPECT_EQ(
+        classify_window(resizable_compact_view).disposition,
+        WindowDisposition::ignored
+    );
+
+    // Pre-rename catch: before WebView2 sets the document title, the
+    // compact PiP window arrives as a fixed-size captioned Teams window.
+    auto pre_rename_compact = normal_window();
+    pre_rename_compact.process_name = "ms-teams.exe";
+    pre_rename_compact.class_name = "TeamsWebView";
+    pre_rename_compact.title = "Microsoft Teams";
+    pre_rename_compact.caption = true;
+    pre_rename_compact.resizable = false;
+    YUCCA_EXPECT_EQ(classify_window(pre_rename_compact).disposition, WindowDisposition::ignored);
+
+    // Regular Teams top-level windows (Calendar, Chat, Meeting) expose a
+    // resizable frame and must continue to tile.
+    auto regular_teams = pre_rename_compact;
+    regular_teams.resizable = true;
+    YUCCA_EXPECT_EQ(classify_window(regular_teams).disposition, WindowDisposition::managed_tiled);
+
+    // Fixed-size rule is scoped to ms-teams.exe so other apps still tile.
+    auto other_fixed = pre_rename_compact;
+    other_fixed.process_name = "OtherApp.exe";
+    YUCCA_EXPECT_EQ(classify_window(other_fixed).disposition, WindowDisposition::managed_tiled);
+}

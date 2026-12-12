@@ -452,13 +452,15 @@ private:
         Rect rectangle,
         std::vector<Placement>& placements
     ) const;
-    /// Returns the index of the child whose subtree should be the
-    /// visible tab/stack in a `tabbed`/`stacked` container. Walks the
-    /// workspace MRU focus stack; falls back to child 0 when no
-    /// descendant of this container has ever been focused.
+    /// Returns the index in `node.children` of the visible child whose
+    /// subtree should be the active tab/stack in a `tabbed`/`stacked`
+    /// container. Walks the workspace MRU focus stack (skipping minimized
+    /// or floating entries); falls back to `visible_children.front()` when
+    /// no visible descendant of this container has been focused.
     [[nodiscard]] static std::size_t active_collapsed_child_index(
         const Workspace& workspace,
-        const LayoutNode& node
+        const LayoutNode& node,
+        std::span<const std::size_t> visible_children
     );
     /// Recursive `O(subtree size)` membership test. Used by
     /// `active_collapsed_child_index`; intentionally not exposed via the

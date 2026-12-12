@@ -198,7 +198,13 @@ TabBarOverlay TabBarOverlay::create()
     // gives us the alpha channel for future translucency. We
     // deliberately do NOT set WS_EX_TRANSPARENT -- transparency would
     // make the WNDPROC swallow no input and the tab strip needs left
-    // clicks to drive focus switches.
+    // clicks to drive focus switches. Keep WS_EX_TOPMOST so managed
+    // foreground windows and hidden stacked siblings (whose previous
+    // rects may still extend into the strip) can never paint over it;
+    // `show()` places the strip at the very bottom of the topmost band
+    // so genuine topmost app overlays (such as Microsoft Teams'
+    // "Sharing control bar" or Snipping Tool's capture bar) stay
+    // visible and clickable above the tab/stack strip.
     overlay.m_window = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         tab_bar_window_class,
@@ -315,15 +321,64 @@ void TabBarOverlay::show(
         yucca::logging::log("tabbar", "show_state_alloc_failed");
         return;
     }
-    SetWindowPos(
-        m_window,
-        HWND_TOPMOST,
-        info.rectangle.x(),
-        info.rectangle.y(),
-        info.rectangle.width(),
-        info.rectangle.height(),
-        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING
-    );
+    // Position the strip at the bottom of the topmost band (after all other
+    // WS_EX_TOPMOST windows): strictly above every managed non-topmost window
+    // and hidden sibling, yet strictly below genuine topmost app overlays
+    // (such as Microsoft Teams' `Sharing control bar`).
+    constexpr UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING;
+    constexpr int max_topmost_walk = 512;
+    std::array<HWND, 16> tail_topmost{};
+    std::size_t count = 0;
+    int steps = 0;
+    // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+    for(HWND cur = GetTopWindow(nullptr); cur != nullptr && steps < max_topmost_walk;
+        cur = GetWindow(cur, GW_HWNDNEXT), ++steps)
+    {
+        const auto ex_style = static_cast<DWORD>(GetWindowLongPtrW(cur, GWL_EXSTYLE));
+        if((ex_style & WS_EX_TOPMOST) == 0U)
+        {
+            break;
+        }
+        if(cur == m_window)
+        {
+            continue;
+        }
+        tail_topmost[count % tail_topmost.size()] = cur;
+        ++count;
+    }
+
+    bool positioned = false;
+    const std::size_t attempts = std::min(count, tail_topmost.size());
+    for(std::size_t offset = 0; offset < attempts; ++offset)
+    {
+        const std::size_t slot = (count - 1U - offset) % tail_topmost.size();
+        if(SetWindowPos(
+               m_window,
+               tail_topmost[slot],
+               info.rectangle.x(),
+               info.rectangle.y(),
+               info.rectangle.width(),
+               info.rectangle.height(),
+               flags
+           )
+           != FALSE)
+        {
+            positioned = true;
+            break;
+        }
+    }
+    if(!positioned)
+    {
+        SetWindowPos(
+            m_window,
+            HWND_TOPMOST,
+            info.rectangle.x(),
+            info.rectangle.y(),
+            info.rectangle.width(),
+            info.rectangle.height(),
+            flags
+        );
+    }
     // Paint the new active segment before returning to the actor loop.
     // Deferring WM_PAINT to the next pump tick lets a busy WinEvent queue
     // surface the target window while the old tab title remains highlighted.

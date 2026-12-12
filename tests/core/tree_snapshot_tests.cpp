@@ -18,6 +18,7 @@
 #include "yucca/core/layout.hpp"
 #include "yucca/core/types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -657,6 +658,135 @@ YUCCA_TEST(snapshot_inserting_into_tabbed_container_focuses_new_child)
     snapshot = serialize_layout_snapshot(engine);
     YUCCA_EXPECT_TRUE(snapshot.contains("W203 rect=(0,32)x(800,568) visible"));
     YUCCA_EXPECT_TRUE(snapshot.contains("W202 rect=(0,0)x(0,0)"));
+}
+
+YUCCA_TEST(stacked_container_omits_minimized_children_from_tab_bar_and_restores_slot)
+{
+    LayoutEngine engine{snapshot_work_area};
+    insert_managed(engine, window_a);
+    insert_managed(engine, window_b);
+    insert_managed(engine, window_c);
+    apply(engine, LayoutCommand{.layout = ContainerLayout::stacked});
+
+    // Minimize the middle window (as Microsoft Teams does to its main
+    // meeting window when screen sharing starts). The minimized child
+    // must not leave a blank ghost row or shift active_index off window_c.
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_b, true));
+    YUCCA_EXPECT_INVARIANTS(engine);
+
+    const auto after_minimize = engine.compute_placements();
+    const auto visible_c = std::ranges::find_if(
+        after_minimize,
+        [](const auto& placement)
+        {
+            return placement.window == window_c;
+        }
+    );
+    YUCCA_EXPECT_TRUE(visible_c != after_minimize.end());
+    if(visible_c != after_minimize.end())
+    {
+        YUCCA_EXPECT_TRUE(visible_c->visible);
+        YUCCA_EXPECT_EQ(visible_c->rectangle, yucca::core::Rect(0, 64, 800, 536));
+        YUCCA_EXPECT_TRUE(visible_c->tab_bar.has_value());
+        if(visible_c->tab_bar)
+        {
+            YUCCA_EXPECT_EQ(visible_c->tab_bar->rectangle, yucca::core::Rect(0, 0, 800, 64));
+            YUCCA_EXPECT_EQ(visible_c->tab_bar->count, std::uint16_t{2});
+            YUCCA_EXPECT_EQ(visible_c->tab_bar->active_index, std::uint16_t{1});
+            YUCCA_EXPECT_EQ(visible_c->tab_bar->tab_window_ids.size(), std::size_t{2});
+            if(visible_c->tab_bar->tab_window_ids.size() == 2U)
+            {
+                YUCCA_EXPECT_EQ(visible_c->tab_bar->tab_window_ids[0], window_a);
+                YUCCA_EXPECT_EQ(visible_c->tab_bar->tab_window_ids[1], window_c);
+            }
+        }
+    }
+
+    // Restoring window_b returns it to its original middle slot in the bar.
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_b, false));
+    YUCCA_EXPECT_INVARIANTS(engine);
+    const auto after_restore = engine.compute_placements();
+    const auto visible_b = std::ranges::find_if(
+        after_restore,
+        [](const auto& placement)
+        {
+            return placement.window == window_b;
+        }
+    );
+    YUCCA_EXPECT_TRUE(visible_b != after_restore.end());
+    if(visible_b != after_restore.end())
+    {
+        YUCCA_EXPECT_TRUE(visible_b->tab_bar.has_value());
+        if(visible_b->tab_bar)
+        {
+            YUCCA_EXPECT_EQ(visible_b->tab_bar->count, std::uint16_t{3});
+            YUCCA_EXPECT_EQ(visible_b->tab_bar->active_index, std::uint16_t{1});
+            YUCCA_EXPECT_EQ(visible_b->tab_bar->rectangle, yucca::core::Rect(0, 0, 800, 96));
+            YUCCA_EXPECT_EQ(visible_b->tab_bar->tab_window_ids.size(), std::size_t{3});
+            if(visible_b->tab_bar->tab_window_ids.size() == 3U)
+            {
+                YUCCA_EXPECT_EQ(visible_b->tab_bar->tab_window_ids[0], window_a);
+                YUCCA_EXPECT_EQ(visible_b->tab_bar->tab_window_ids[1], window_b);
+                YUCCA_EXPECT_EQ(visible_b->tab_bar->tab_window_ids[2], window_c);
+            }
+        }
+    }
+
+    // Minimizing every child in the stack emits no visible placement or tab bar.
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_a, true));
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_b, true));
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_c, true));
+    YUCCA_EXPECT_INVARIANTS(engine);
+    const auto all_minimized = engine.compute_placements();
+    for(const auto& placement : all_minimized)
+    {
+        YUCCA_EXPECT_TRUE(!placement.visible);
+        YUCCA_EXPECT_TRUE(placement.minimized);
+        YUCCA_EXPECT_TRUE(!placement.tab_bar.has_value());
+    }
+}
+
+YUCCA_TEST(collapsed_container_skips_minimized_mru_child_when_sibling_container_has_focus)
+{
+    LayoutEngine engine{snapshot_work_area};
+    insert_managed(engine, window_a);
+    insert_managed(engine, window_c);
+    YUCCA_EXPECT_TRUE(engine.focus_window(window_a));
+    apply(engine, SplitCommand{.layout = ContainerLayout::splitv});
+    insert_managed(engine, window_b);
+    apply(engine, LayoutCommand{.layout = ContainerLayout::stacked});
+
+    // Focus the right-hand sibling while window_b remains the MRU entry
+    // for the left stacked container, then minimize window_b. The stack
+    // must skip minimized window_b in focus_stack and display window_a.
+    YUCCA_EXPECT_TRUE(engine.focus_window(window_c));
+    YUCCA_EXPECT_TRUE(engine.set_window_minimized(window_b, true));
+    YUCCA_EXPECT_INVARIANTS(engine);
+
+    const auto placements = engine.compute_placements();
+    const auto visible_a = std::ranges::find_if(
+        placements,
+        [](const auto& placement)
+        {
+            return placement.window == window_a;
+        }
+    );
+    YUCCA_EXPECT_TRUE(visible_a != placements.end());
+    if(visible_a != placements.end())
+    {
+        YUCCA_EXPECT_TRUE(visible_a->visible);
+        YUCCA_EXPECT_TRUE(visible_a->tab_bar.has_value());
+        if(visible_a->tab_bar)
+        {
+            YUCCA_EXPECT_EQ(visible_a->tab_bar->count, std::uint16_t{1});
+            YUCCA_EXPECT_EQ(visible_a->tab_bar->active_index, std::uint16_t{0});
+            YUCCA_EXPECT_EQ(visible_a->tab_bar->tab_window_ids.size(), std::size_t{1});
+            if(visible_a->tab_bar->tab_window_ids.size() == 1U)
+            {
+                YUCCA_EXPECT_EQ(visible_a->tab_bar->tab_window_ids[0], window_a);
+            }
+        }
+    }
 }
 
 YUCCA_TEST(snapshot_inserting_into_stacked_container_focuses_new_child)

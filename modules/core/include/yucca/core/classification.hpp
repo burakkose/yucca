@@ -35,6 +35,12 @@ struct WindowFacts final
     /// drawn title bar); caption-less topmost windows are almost
     /// always overlays.
     bool caption{false};
+    /// True when the window exposes a user-resizable frame
+    /// (`WS_THICKFRAME` or `WS_MAXIMIZEBOX`). Defaults to `true` for
+    /// normal top-level windows; fixed-size floating Picture-in-Picture
+    /// widgets (such as Microsoft Teams' "Meeting compact view") clear
+    /// both flags.
+    bool resizable{true};
     std::string process_name;
     std::string class_name;
     std::string title;

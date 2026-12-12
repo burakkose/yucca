@@ -156,7 +156,16 @@ when Windows behavior forces a new invariant.
   same placement snapshot that exposes the active child. Focus-changing
   commands apply that snapshot before `SetForegroundWindow`, and the overlay
   paints the new active segment synchronously on its owning pump thread so a
-  busy WinEvent queue cannot leave the previous title highlighted.
+  busy WinEvent queue cannot leave the previous title highlighted. The overlay
+  keeps `WS_EX_TOPMOST` so managed foreground windows and hidden stacked
+  siblings (whose previous rects may still extend into the strip) can never
+  paint over it, and `TabBarOverlay::show` inserts it at the bottom of the
+  topmost band (after all other `WS_EX_TOPMOST` windows) so genuine topmost
+  app overlays at the top of the screen (such as Microsoft Teams' `Sharing
+  control bar` or Snipping Tool's capture bar) stay visible and clickable
+  above the tab/stack strip. Minimized children keep their tree slot
+  for restore, but collapsed containers omit them from `TabBarInfo` and MRU
+  active-child selection so minimized windows never render blank ghost rows.
 - Clicking a tabbed or stacked title bar for an already-focused window emits
   `WindowFocusedEvent` with `foreground_already_changed == false`. The runtime
   forces a layout reapply and calls `focus_window` so the user can bring back

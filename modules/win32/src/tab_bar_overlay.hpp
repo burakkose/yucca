@@ -9,8 +9,10 @@
 /// the corresponding `WindowId` and dispatched through the focus
 /// callback the backend installs, so users can switch tabs with the
 /// mouse the way they would in a browser. The strip is a no-activate,
-/// top-most window painted via `WM_PAINT`; the rectangle, segment
-/// count, and active index come from `core::Placement::TabBarInfo`
+/// topmost window positioned at the bottom of the topmost band so it
+/// stays above managed tiled windows while genuine topmost app overlays
+/// remain above it; painted via `WM_PAINT`, with the rectangle, segment
+/// count, and active index coming from `core::Placement::TabBarInfo`
 /// populated by the engine. Hidden (zero-sized) when the active
 /// window is not inside a collapsed container, so cost is zero in the
 /// steady tile layout case.

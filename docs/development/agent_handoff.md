@@ -2,7 +2,52 @@
 
 ## Outcome
 
-Latest stability pass (2026-10-14):
+Latest bug-fix pass (native fullscreen hotkey passthrough and stacked Teams
+window-sharing recovery):
+
+- Added platform-neutral `NativeFullscreenFacts` and
+  `should_passthrough_hotkeys_to_fullscreen` in `modules/core` to identify
+  native borderless fullscreen windows (such as fullscreen browser DevBox RDP
+  sessions or games) without catching Yucca-stripped tiles or shell windows.
+- Added an optional passthrough predicate to `LowLevelKeyboardHook`
+  (`WH_KEYBOARD_LL`) and wired a lock-free, allocation-free foreground check in
+  `Win32Backend` so bound host chords pass through to native fullscreen windows
+  instead of swallowing keys or stranding modifier state.
+- Replaced collapsed-container `HWND_NOTOPMOST` handling with
+  `maintain_collapsed_z_order`: hidden stacked/tabbed siblings stay
+  `WS_VISIBLE` (preserving Teams/WGC screen sharing), topmost hidden siblings
+  sink to `HWND_BOTTOM` first, visible active collapsed-container leaves stay
+  non-topmost below Yucca's overlays, the visible focused window raises to
+  `HWND_TOP` (and focuses synchronously), and any still-occluding non-topmost
+  hidden sibling sinks afterward so normal stack switches do not flash another
+  sibling or the desktop. `EVENT_OBJECT_SHOW`, `EVENT_OBJECT_LOCATIONCHANGE`,
+  and the one-second audit timer lower any hidden sibling that rises above the
+  focused window.
+- Set `WIN32_EXECUTABLE TRUE` on the `yucca` target on Windows so launching the
+  daemon from a desktop launcher does not spawn a console window, and replaced
+  all `std::println(stderr, ...)` calls in `modules/win32` with non-throwing
+  `std::fputs(..., stderr)` so unattached `stderr` cannot throw
+  `std::system_error`.
+- Updated runtime `WindowFocusedEvent` handling so an explicit tab/stack bar
+  click (`foreground_already_changed == false`) on an already-focused window
+  forces layout reapply and `focus_window`, while OS foreground echoes
+  (`foreground_already_changed == true`) remain a no-op.
+- Updated `docs/win32_constraints.md` with the new hotkey passthrough,
+  collapsed-container Z-order, bottom-of-topmost tab bar, and GUI-subsystem
+  `stderr` invariants.
+- Ignored Microsoft Teams' fixed-size `Meeting compact view` Picture-in-Picture
+  overlay (by both process+title signature and pre-rename `caption && !resizable`
+  style), positioned `TabBarOverlay` at the bottom of the topmost band so
+  Teams' `Sharing control bar` stays visible above the strip while managed
+  windows and hidden stacked siblings stay strictly below it, and excluded
+  minimized children from collapsed-container `TabBarInfo` rows and MRU
+  selection so minimized windows (such as Teams' main meeting window during
+  screen sharing) do not create blank ghost rows.
+- Added focused core and runtime regression tests in
+  `tests/core/classification_tests.cpp`, `tests/core/tree_snapshot_tests.cpp`,
+  and `tests/core/runtime_tests.cpp`.
+
+Prior stability pass (2026-10-14):
 
 - Fixed keyboard/IPC focus transitions so a changed focus emits and applies the
   new placement snapshot before native focus is pushed. Tabbed and stacked

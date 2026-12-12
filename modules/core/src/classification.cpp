@@ -67,6 +67,15 @@ constexpr std::array ignored_title_signatures{
         .process_name = "ms-teams.exe",
         .title_prefix = "Sharing control bar",
     },
+    // Microsoft Teams' floating compact Picture-in-Picture meeting
+    // window spawned during screen sharing (holds the Stop Sharing,
+    // mute, and speaker video controls). Teams creates it as a small
+    // fixed-size overlay; tiling stretches it across the full screen
+    // and breaks its controls.
+    IgnoredTitleSignature{
+        .process_name = "ms-teams.exe",
+        .title_prefix = "Meeting compact view",
+    },
 };
 
 /// Windows whose `(process, title prefix)` pair matches a known
@@ -243,21 +252,18 @@ ManageDecision classify_window(const WindowFacts& facts, const ClassificationOpt
     }
     // Catch host-app floating overlays at first management even when
     // the title hasn't yet been renamed into a known signature.
-    // Microsoft Teams' "Sharing control bar" briefly appears with a
-    // neutral title before Teams renames it; this style-based check
-    // suppresses the visible flash of the toolbar being tiled. The
-    // combination of TopMost + no caption + same process as the host
-    // app is highly specific to floating overlays -- legitimate top-
-    // level app windows almost universally have a caption (the OS-
-    // drawn title bar). Restricted to a small allow-list of host
-    // processes so a borderless tiling-friendly app (e.g. some game
-    // launchers that ARE meant to tile) doesn't get false-positived.
-    if(facts.topmost && !facts.caption
-       && (ascii_equals_ignore_case(facts.process_name, "ms-teams.exe")))
+    // Microsoft Teams' "Sharing control bar" (topmost, no caption) and
+    // "Meeting compact view" (caption, neither WS_THICKFRAME nor
+    // WS_MAXIMIZEBOX) briefly appear with a neutral title before Teams
+    // renames them; this style-based check stops Yucca from tiling and
+    // stretching them on creation. Restricted to a small allow-list of
+    // host processes so regular apps are unaffected.
+    if(ascii_equals_ignore_case(facts.process_name, "ms-teams.exe")
+       && ((facts.topmost && !facts.caption) || (facts.caption && !facts.resizable)))
     {
         return decision(
             WindowDisposition::ignored,
-            "floating UI overlay (topmost popup without caption)"
+            "floating UI overlay (host overlay popup style)"
         );
     }
     if(!facts.visible)

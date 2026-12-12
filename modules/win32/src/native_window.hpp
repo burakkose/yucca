@@ -200,6 +200,7 @@ public:
         const bool no_activate = (ex_style & WS_EX_NOACTIVATE) != 0;
         const bool topmost = (ex_style & WS_EX_TOPMOST) != 0;
         const bool caption = (style & WS_CAPTION) == WS_CAPTION;
+        const bool resizable = (style & (WS_THICKFRAME | WS_MAXIMIZEBOX)) != 0;
         core::WindowFacts result{
             .visible = IsWindowVisible(m_window) != FALSE,
             .has_parent = child_window,
@@ -213,6 +214,7 @@ public:
             .minimized = IsIconic(m_window) != FALSE,
             .topmost = topmost,
             .caption = caption,
+            .resizable = resizable,
             .process_name = process_name(m_window),
             .class_name = class_name(m_window),
             .title = window_text(m_window),

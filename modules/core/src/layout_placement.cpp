@@ -575,6 +575,24 @@ void LayoutEngine::append_tiled_placements(
 
     if(node.is_collapsed_container() && !node.children.empty())
     {
+        // Only children with at least one visible tiled window occupy a
+        // tab/stack row. Minimized children keep their tree slot for
+        // restore, but must not reserve blank "ghost" rows in the bar
+        // or steal the active tab from visible siblings.
+        std::vector<std::size_t> visible_children;
+        visible_children.reserve(node.children.size());
+        for(std::size_t index = 0; index < node.children.size(); ++index)
+        {
+            if(node_has_tiled_windows(workspace, node.children[index]))
+            {
+                visible_children.push_back(index);
+            }
+        }
+        if(visible_children.empty())
+        {
+            return;
+        }
+
         // Tabbed / stacked container: only the MRU-active child renders
         // into the rectangle (minus the tab bar strip at the top); all
         // sibling children's windows are emitted as hidden placements
@@ -586,16 +604,17 @@ void LayoutEngine::append_tiled_placements(
         //
         // Tabbed containers reserve a single Windows-caption-height row
         // and split it into N horizontal segments; stacked containers
-        // reserve one full-height row PER child so every title gets the
-        // same vertical room as a native Windows title bar. The cap at
-        // half the container height keeps the chrome from inverting the
-        // content-vs-chrome ratio on unusually short containers (deep
-        // stacks on a tiny screen fall back to per-row sharing instead
-        // of erasing the active child).
-        const std::size_t active_index = active_collapsed_child_index(workspace, node);
+        // reserve one full-height row PER visible child so every title
+        // gets the same vertical room as a native Windows title bar. The
+        // cap at half the container height keeps the chrome from
+        // inverting the content-vs-chrome ratio on unusually short
+        // containers (deep stacks on a tiny screen fall back to per-row
+        // sharing instead of erasing the active child).
+        const std::size_t active_index =
+            active_collapsed_child_index(workspace, node, visible_children);
         const int per_row_height = collapsed_container_tab_bar_height;
         const int requested_chrome = node.layout == ContainerLayout::stacked
-                                       ? per_row_height * static_cast<int>(node.children.size())
+                                       ? per_row_height * static_cast<int>(visible_children.size())
                                        : per_row_height;
         const int reserved_chrome = std::min(requested_chrome, std::max(0, rectangle.height() / 2));
         const Rect content_rectangle{
@@ -612,7 +631,7 @@ void LayoutEngine::append_tiled_placements(
         };
         const auto active_leaf = first_visible_tiled_window(workspace, node.children[active_index]);
         const std::size_t placements_before_active = placements.size();
-        for(std::size_t index = 0; index < node.children.size(); ++index)
+        for(const std::size_t index : visible_children)
         {
             if(index == active_index)
             {
@@ -633,22 +652,26 @@ void LayoutEngine::append_tiled_placements(
         // window. The Win32 backend uses this rectangle + segment
         // count + active index to paint a thin tab/stack bar above
         // the visible tile so the user can see they're inside a
-        // collapsed container (and how many siblings exist) without
-        // having to remember the workspace structure. The list of
-        // per-segment WindowIds (`tab_window_ids`) lets the backend
+        // collapsed container (and how many visible siblings exist)
+        // without having to remember the workspace structure. The list
+        // of per-segment WindowIds (`tab_window_ids`) lets the backend
         // look up each tab's title from its own Win32 cache and
-        // render it inside the segment; we emit `WindowId{}` (zero)
-        // for any child container whose visible leaf cannot be
-        // resolved so the backend can leave that segment label
-        // blank rather than mis-attribute it.
+        // render it inside the segment.
         if(active_leaf && reserved_chrome > 0)
         {
             std::vector<WindowId> tab_window_ids;
-            tab_window_ids.reserve(node.children.size());
-            for(const auto& child : node.children)
+            tab_window_ids.reserve(visible_children.size());
+            std::size_t visible_active_index = 0U;
+            for(std::size_t visible_pos = 0; visible_pos < visible_children.size(); ++visible_pos)
             {
+                const std::size_t child_index = visible_children[visible_pos];
+                if(child_index == active_index)
+                {
+                    visible_active_index = visible_pos;
+                }
                 tab_window_ids.push_back(
-                    first_visible_tiled_window(workspace, child).value_or(WindowId{})
+                    first_visible_tiled_window(workspace, node.children[child_index])
+                        .value_or(WindowId{})
                 );
             }
             for(std::size_t index = placements_before_active; index < placements.size(); ++index)
@@ -658,11 +681,11 @@ void LayoutEngine::append_tiled_placements(
                     placements[index].tab_bar = Placement::TabBarInfo{
                         .rectangle = chrome_strip,
                         .count = static_cast<std::uint16_t>(std::min<std::size_t>(
-                            node.children.size(),
+                            visible_children.size(),
                             std::numeric_limits<std::uint16_t>::max()
                         )),
                         .active_index = static_cast<std::uint16_t>(std::min<std::size_t>(
-                            active_index,
+                            visible_active_index,
                             std::numeric_limits<std::uint16_t>::max()
                         )),
                         .layout = node.layout,
@@ -701,18 +724,22 @@ void LayoutEngine::append_tiled_placements(
 
 std::size_t LayoutEngine::active_collapsed_child_index(
     const Workspace& workspace,
-    const LayoutNode& node
+    const LayoutNode& node,
+    std::span<const std::size_t> visible_children
 )
 {
     // Walk the workspace's MRU focus stack from most to least recent;
-    // return the index of the first child subtree that contains one of
-    // those windows. This matches Sway/i3's `focus_inactive` semantics
-    // (focus into a tabbed container lands on the last-focused child)
-    // using the workspace-level stack we already maintain, without
-    // adding per-container state.
+    // return the index of the first visible child subtree that contains
+    // a visible tiled window from that stack. Minimized windows stay in
+    // `focus_stack` for restore, so they must not steal the active tab
+    // from visible siblings.
     for(const auto window : workspace.focus_stack)
     {
-        for(std::size_t index = 0; index < node.children.size(); ++index)
+        if(!window_is_visible_tiled(workspace, window))
+        {
+            continue;
+        }
+        for(const std::size_t index : visible_children)
         {
             if(subtree_contains_window(node.children[index], window))
             {
@@ -720,11 +747,10 @@ std::size_t LayoutEngine::active_collapsed_child_index(
             }
         }
     }
-    // Fallback when nothing in this container has ever been focused on
-    // this workspace (rare, mostly happens during initial reconcile of a
-    // tabbed workspace): default to the first child so something is
-    // visible.
-    return 0U;
+    // Fallback when no visible tiled descendant in this container has
+    // ever been focused on this workspace: default to the first visible
+    // child so a real window is shown.
+    return visible_children.front();
 }
 
 bool LayoutEngine::subtree_contains_window(const LayoutNode& node, WindowId window)
