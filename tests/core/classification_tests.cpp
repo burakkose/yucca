@@ -1,4 +1,5 @@
 #include "yucca/core/classification.hpp"
+#include "yucca/core/types.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -280,4 +281,150 @@ YUCCA_TEST(classifier_floats_outlook_reminder_by_process_title_signature)
     unrelated.class_name = "Notepad";
     unrelated.title = "Reminder.txt";
     YUCCA_EXPECT_EQ(classify_window(unrelated).disposition, WindowDisposition::managed_tiled);
+}
+
+YUCCA_TEST(fullscreen_passthrough_matches_native_browser_and_rdp_fullscreen)
+{
+    constexpr Rect monitor{0, 0, 1920, 1080};
+    constexpr Rect work_area{0, 0, 1920, 1032};
+
+    // Browser HTML5 / F11 fullscreen covering the monitor (e.g. DevBox RDP in Edge).
+    YUCCA_EXPECT_TRUE(should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .chrome_stripped_by_wm = false,
+            .observed_with_caption = true,
+            .engine_fullscreen = false,
+            .class_name = "Chrome_WidgetWin_1",
+            .window_rect = monitor,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Browser HTML5 fullscreen constrained to the work area while the taskbar is visible.
+    YUCCA_EXPECT_TRUE(should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .chrome_stripped_by_wm = false,
+            .observed_with_caption = true,
+            .engine_fullscreen = false,
+            .class_name = "Chrome_WidgetWin_1",
+            .window_rect = work_area,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Native fullscreen RDP client (`TscShellContainerClass`) that never had WS_CAPTION.
+    YUCCA_EXPECT_TRUE(should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .chrome_stripped_by_wm = false,
+            .observed_with_caption = false,
+            .engine_fullscreen = false,
+            .class_name = "TscShellContainerClass",
+            .window_rect = monitor,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Engine-accepted borderless fullscreen covering the work area.
+    YUCCA_EXPECT_TRUE(should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .chrome_stripped_by_wm = false,
+            .observed_with_caption = false,
+            .engine_fullscreen = true,
+            .class_name = "TscShellContainerClass",
+            .window_rect = work_area,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+}
+
+YUCCA_TEST(fullscreen_passthrough_ignores_tiled_wm_stripped_and_shell_windows)
+{
+    constexpr Rect monitor{0, 0, 1920, 1080};
+    constexpr Rect work_area{0, 0, 1920, 1032};
+    constexpr Rect half_tile{0, 0, 960, 1032};
+
+    // Normal tiled browser or Yucca `$mod+f` fullscreen keeps WS_CAPTION / WS_THICKFRAME.
+    YUCCA_EXPECT_TRUE(!should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = true,
+            .has_thickframe = true,
+            .observed_with_caption = true,
+            .engine_fullscreen = true,
+            .class_name = "Chrome_WidgetWin_1",
+            .window_rect = monitor,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Browser exited from workspace-fullscreen via `$mod+f` into a half-screen tile
+    // while JS fullscreen stays active must keep host hotkeys working.
+    YUCCA_EXPECT_TRUE(!should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .observed_with_caption = true,
+            .engine_fullscreen = false,
+            .class_name = "Chrome_WidgetWin_1",
+            .window_rect = half_tile,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Standard Win32 app whose chrome Yucca stripped under `default_border pixel 2`.
+    YUCCA_EXPECT_TRUE(!should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .chrome_stripped_by_wm = true,
+            .observed_with_caption = true,
+            .engine_fullscreen = false,
+            .class_name = "Notepad",
+            .window_rect = monitor,
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
+
+    // Desktop (`Progman`), taskbar (`Shell_TrayWnd`), and Input Host (`CoreWindow`)
+    // cover the monitor without caption/thickframe and must never suppress hotkeys.
+    for(const std::string_view shell_class :
+        {"Progman", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"})
+    {
+        YUCCA_EXPECT_TRUE(!should_passthrough_hotkeys_to_fullscreen(
+            NativeFullscreenFacts{
+                .has_caption = false,
+                .has_thickframe = false,
+                .class_name = shell_class,
+                .window_rect = monitor,
+                .monitor_rect = monitor,
+                .work_area_rect = work_area,
+            }
+        ));
+    }
+
+    // Invalid geometry must fail closed (do not pass through).
+    YUCCA_EXPECT_TRUE(!should_passthrough_hotkeys_to_fullscreen(
+        NativeFullscreenFacts{
+            .has_caption = false,
+            .has_thickframe = false,
+            .class_name = "Chrome_WidgetWin_1",
+            .window_rect = Rect{},
+            .monitor_rect = monitor,
+            .work_area_rect = work_area,
+        }
+    ));
 }

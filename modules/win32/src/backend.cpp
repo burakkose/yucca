@@ -730,6 +730,21 @@ struct Win32Backend::Impl final
     /// `for_window [class="..."] border pixel N`. Cleared on
     /// `EVENT_OBJECT_DESTROY` alongside the other per-window state.
     std::unordered_set<std::uint64_t> windows_with_custom_chrome;
+    /// Pump-thread-only HWND mirror of `original_chrome_bits` entries where
+    /// Yucca actually removed at least one `WS_CAPTION` / `WS_THICKFRAME` bit.
+    /// Queried lock-free from `WH_KEYBOARD_LL` so chrome-stripped normal apps
+    /// are never mistaken for native fullscreen windows.
+    std::unordered_set<HWND> chrome_stripped_handles;
+    /// Pump-thread-only set of managed HWNDs previously observed with
+    /// `WS_CAPTION` in normal tiled mode. Used lock-free by `WH_KEYBOARD_LL`
+    /// to recognize apps (browsers, Electron, terminals) that stripped their
+    /// own caption/frame to enter native fullscreen even when constrained to
+    /// the work area by a visible taskbar.
+    std::unordered_set<HWND> observed_with_caption_handles;
+    /// HWND of the currently active visible `Placement::fullscreen` window,
+    /// or `nullptr` when none is active. Atomic so `WH_KEYBOARD_LL` reads it
+    /// without touching `placement_mutex`.
+    std::atomic<HWND> fullscreen_placement_handle{nullptr};
 
     static std::atomic<Impl*>& active_instance() noexcept
     {
@@ -741,6 +756,92 @@ struct Win32Backend::Impl final
     {
         return window == nullptr || message_window.is(window) || focus_border.is(window)
             || tab_bar.is(window);
+    }
+
+    /// Lock-free, allocation-free check queried from `WH_KEYBOARD_LL` only
+    /// after a bound chord matches. Returns `true` when the foreground window
+    /// is in an application-native fullscreen state (e.g. browser HTML5 / F11
+    /// fullscreen running DevBox RDP, or native fullscreen RDP) so host
+    /// hotkeys pass straight through to the remote/fullscreen session.
+    [[nodiscard]] bool is_foreground_native_fullscreen() const noexcept
+    {
+        auto* const foreground = GetForegroundWindow();
+        if(foreground == nullptr)
+        {
+            return false;
+        }
+        auto* root = GetAncestor(foreground, GA_ROOT);
+        if(root == nullptr)
+        {
+            root = foreground;
+        }
+        if(is_backend_window(root) || IsWindowVisible(root) == FALSE || IsIconic(root) != FALSE)
+        {
+            return false;
+        }
+
+        const auto style = static_cast<ULONG_PTR>(GetWindowLongPtrW(root, GWL_STYLE));
+        const bool has_caption =
+            (style & static_cast<ULONG_PTR>(WS_CAPTION)) == static_cast<ULONG_PTR>(WS_CAPTION);
+        const bool has_thickframe = (style & static_cast<ULONG_PTR>(WS_THICKFRAME)) != 0;
+        if(has_caption || has_thickframe)
+        {
+            return false;
+        }
+
+        std::array<wchar_t, 64> wide_class{};
+        const int wide_len =
+            GetClassNameW(root, wide_class.data(), static_cast<int>(wide_class.size()));
+        std::array<char, 64> ascii_class{};
+        std::size_t ascii_len = 0;
+        if(wide_len > 0)
+        {
+            constexpr wchar_t max_ascii = 0x7f;
+            const auto count =
+                std::min<std::size_t>(static_cast<std::size_t>(wide_len), ascii_class.size());
+            for(std::size_t index = 0; index < count; ++index)
+            {
+                const wchar_t ch = wide_class[index];
+                ascii_class[index] = ch <= max_ascii ? static_cast<char>(ch) : '?';
+            }
+            ascii_len = count;
+        }
+
+        RECT window_rect{};
+        core::Rect actual_rect{};
+        if(GetWindowRect(root, &window_rect) != FALSE)
+        {
+            actual_rect = rect_from_win32(window_rect);
+        }
+
+        core::Rect monitor_rect{};
+        core::Rect work_area_rect{};
+        if(auto* const monitor = MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST);
+           monitor != nullptr)
+        {
+            MONITORINFO info{};
+            info.cbSize = sizeof(MONITORINFO);
+            if(GetMonitorInfoW(monitor, &info) != FALSE)
+            {
+                monitor_rect = rect_from_win32(info.rcMonitor);
+                work_area_rect = rect_from_win32(info.rcWork);
+            }
+        }
+
+        return core::should_passthrough_hotkeys_to_fullscreen(
+            core::NativeFullscreenFacts{
+                .has_caption = has_caption,
+                .has_thickframe = has_thickframe,
+                .chrome_stripped_by_wm = chrome_stripped_handles.contains(root),
+                .observed_with_caption = observed_with_caption_handles.contains(root),
+                .engine_fullscreen =
+                    fullscreen_placement_handle.load(std::memory_order_acquire) == root,
+                .class_name = std::string_view{ascii_class.data(), ascii_len},
+                .window_rect = actual_rect,
+                .monitor_rect = monitor_rect,
+                .work_area_rect = work_area_rect,
+            }
+        );
     }
 
     /// Heuristic: does `window` paint its own chrome via the
@@ -858,6 +959,13 @@ struct Win32Backend::Impl final
 
         const auto stored = original_chrome_bits.find(id.value());
         const bool currently_stripped = stored != original_chrome_bits.end();
+        const auto current_style_bits = static_cast<ULONG_PTR>(current_style);
+        if(!currently_stripped
+           && (current_style_bits & static_cast<ULONG_PTR>(WS_CAPTION))
+                  == static_cast<ULONG_PTR>(WS_CAPTION))
+        {
+            observed_with_caption_handles.insert(window);
+        }
 
         // Restoration ALWAYS runs (even for known custom-chrome
         // windows we previously skipped). If the user toggles from
@@ -892,6 +1000,7 @@ struct Win32Backend::Impl final
         }
 
         LONG_PTR desired_style{};
+        bool inserted_strip_handle = false;
         if(style == core::BorderStyle::normal)
         {
             if(!currently_stripped)
@@ -906,14 +1015,24 @@ struct Win32Backend::Impl final
             desired_style =
                 (current_style & ~chrome_strip_mask) | (stored->second & chrome_strip_mask);
             original_chrome_bits.erase(stored);
+            chrome_stripped_handles.erase(window);
         }
         else
         {
+            const auto observed_chrome_bits = static_cast<LONG_PTR>(
+                current_style_bits & static_cast<ULONG_PTR>(chrome_strip_mask)
+            );
             if(!currently_stripped)
             {
-                original_chrome_bits.emplace(id.value(), current_style & chrome_strip_mask);
+                original_chrome_bits.emplace(id.value(), observed_chrome_bits);
             }
-            desired_style = current_style & ~chrome_strip_mask;
+            desired_style = static_cast<LONG_PTR>(
+                current_style_bits & ~static_cast<ULONG_PTR>(chrome_strip_mask)
+            );
+            if(observed_chrome_bits != 0 && desired_style != current_style)
+            {
+                inserted_strip_handle = chrome_stripped_handles.insert(window).second;
+            }
         }
 
         if(desired_style == current_style)
@@ -930,6 +1049,10 @@ struct Win32Backend::Impl final
             if(style != core::BorderStyle::normal && !currently_stripped)
             {
                 original_chrome_bits.erase(id.value());
+            }
+            if(inserted_strip_handle)
+            {
+                chrome_stripped_handles.erase(window);
             }
             return false;
         }
@@ -1003,6 +1126,7 @@ struct Win32Backend::Impl final
             ));
         }
         original_chrome_bits.clear();
+        chrome_stripped_handles.clear();
     }
 
     void remember_placement(const core::Placement& placement, bool applied)
@@ -3033,6 +3157,15 @@ struct Win32Backend::Impl final
                     // HWND would just fail with ERROR_INVALID_WINDOW_HANDLE.
                     self->original_chrome_bits.erase(id->value());
                     self->windows_with_custom_chrome.erase(id->value());
+                    self->chrome_stripped_handles.erase(window);
+                    self->observed_with_caption_handles.erase(window);
+                    HWND expected_fullscreen = window;
+                    self->fullscreen_placement_handle.compare_exchange_strong(
+                        expected_fullscreen,
+                        nullptr,
+                        std::memory_order_acq_rel,
+                        std::memory_order_acquire
+                    );
                     self->pending_flash_stops.erase(window);
                     // Disarm the foreground compositor pump if it was
                     // tracking this window -- the HWND is gone and any
@@ -3143,6 +3276,10 @@ struct Win32Backend::Impl final
                         .foreground_window = foreground_window_id(),
                     }
                 ));
+            },
+            [this] noexcept
+            {
+                return is_foreground_native_fullscreen();
             }
         );
 
@@ -3684,6 +3821,18 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
     // window's actual rect drifts (e.g., browser HTML5 fullscreen
     // that beat the snap-back race).
     std::optional<core::WindowId> focused_window;
+    HWND active_fullscreen_hwnd = nullptr;
+    for(const auto& placement : placements)
+    {
+        if(placement.visible && !placement.minimized && placement.fullscreen)
+        {
+            if(const auto resolved = m_impl->windows.resolve(placement.window))
+            {
+                active_fullscreen_hwnd = resolved->native_handle();
+            }
+        }
+    }
+    m_impl->fullscreen_placement_handle.store(active_fullscreen_hwnd, std::memory_order_release);
 
     for(std::size_t index = 0; index < placements.size(); ++index)
     {

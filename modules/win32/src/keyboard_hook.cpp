@@ -113,8 +113,11 @@ std::atomic<LowLevelKeyboardHook*>& LowLevelKeyboardHook::active_instance() noex
     return instance;
 }
 
-LowLevelKeyboardHook::LowLevelKeyboardHook(KeyboardHookTable& table, HookEventSink sink) :
-    m_table{table}, m_sink{std::move(sink)}
+LowLevelKeyboardHook::LowLevelKeyboardHook(
+    KeyboardHookTable& table,
+    HookEventSink sink,
+    HookPassthroughPredicate should_passthrough
+) : m_table{table}, m_sink{std::move(sink)}, m_should_passthrough{std::move(should_passthrough)}
 {
     m_affinity.assert_current();
 
@@ -242,6 +245,24 @@ LRESULT CALLBACK LowLevelKeyboardHook::hook_proc(int code, WPARAM w_param, LPARA
     if(!chord)
     {
         return CallNextHookEx(nullptr, code, w_param, l_param);
+    }
+
+    if(self->m_should_passthrough)
+    {
+        bool passthrough = false;
+        try
+        {
+            passthrough = self->m_should_passthrough();
+        }
+        catch(...) // NOLINT(bugprone-empty-catch)
+        {
+            // Never propagate exceptions across the Win32 hook ABI.
+            passthrough = false;
+        }
+        if(passthrough)
+        {
+            return CallNextHookEx(nullptr, code, w_param, l_param);
+        }
     }
 
     const bool auto_repeat = self->is_chord_auto_repeat(virtual_key);

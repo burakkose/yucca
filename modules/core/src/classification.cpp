@@ -313,6 +313,35 @@ bool matches_floating_classification(const WindowFacts& facts) noexcept
         || is_floating_title_signature(facts.process_name, facts.title);
 }
 
+bool should_passthrough_hotkeys_to_fullscreen(const NativeFullscreenFacts& facts) noexcept
+{
+    if(facts.chrome_stripped_by_wm || facts.has_caption || facts.has_thickframe)
+    {
+        return false;
+    }
+    if(is_shell_class(facts.class_name) || is_ignored_class(facts.class_name))
+    {
+        return false;
+    }
+    if(!facts.window_rect.is_valid() || !facts.monitor_rect.is_valid())
+    {
+        return false;
+    }
+    constexpr int slack = 4;
+    const auto covers = [](Rect actual, Rect bounds) noexcept
+    {
+        return bounds.is_valid() && actual.x() <= bounds.x() + slack
+            && actual.y() <= bounds.y() + slack && actual.right() >= bounds.right() - slack
+            && actual.bottom() >= bounds.bottom() - slack;
+    };
+    if(covers(facts.window_rect, facts.monitor_rect))
+    {
+        return true;
+    }
+    return (facts.engine_fullscreen || facts.observed_with_caption)
+        && covers(facts.window_rect, facts.work_area_rect);
+}
+
 std::string_view disposition_name(WindowDisposition disposition) noexcept
 {
     switch(disposition)

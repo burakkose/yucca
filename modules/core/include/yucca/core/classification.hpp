@@ -1,5 +1,7 @@
 #pragma once
 
+#include "yucca/core/types.hpp"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -122,6 +124,40 @@ struct ClassificationOptions final
 /// the demotion only happens at first management and the window
 /// is stuck tiled for the rest of its lifetime.
 [[nodiscard]] bool matches_floating_classification(const WindowFacts& facts) noexcept;
+
+/// Backend-collected facts describing the current foreground window for
+/// deciding whether host hotkeys should pass through untouched to a native
+/// fullscreen application (such as browser HTML5 / F11 fullscreen for a
+/// remote DevBox RDP session, or a native fullscreen RDP client).
+struct NativeFullscreenFacts final
+{
+    bool has_caption{false};
+    bool has_thickframe{false};
+    /// True when Yucca itself stripped `WS_CAPTION` / `WS_THICKFRAME` from
+    /// this window (for example under `default_border pixel 2`).
+    bool chrome_stripped_by_wm{false};
+    /// True when Yucca previously observed `WS_CAPTION` on this window in
+    /// normal non-fullscreen mode without stripping it. Losing both caption
+    /// and thickframe later proves the application itself entered native
+    /// fullscreen even when a visible taskbar constrains the window to the
+    /// monitor work area.
+    bool observed_with_caption{false};
+    /// True when the layout engine currently places this window in
+    /// workspace or global fullscreen mode.
+    bool engine_fullscreen{false};
+    std::string_view class_name;
+    Rect window_rect;
+    Rect monitor_rect;
+    Rect work_area_rect;
+};
+
+/// Returns `true` when the foreground window is in an application-native
+/// fullscreen state and Yucca's low-level keyboard hook should pass bound
+/// hotkey chords straight through to the window instead of intercepting
+/// them on the host.
+[[nodiscard]] bool should_passthrough_hotkeys_to_fullscreen(
+    const NativeFullscreenFacts& facts
+) noexcept;
 
 /// Returns a stable diagnostic name for a classification disposition.
 [[nodiscard]] std::string_view disposition_name(WindowDisposition disposition) noexcept;

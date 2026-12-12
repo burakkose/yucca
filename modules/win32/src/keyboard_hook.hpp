@@ -119,6 +119,13 @@ private:
 /// own locking.
 using HookEventSink = std::function<void(const ChordMatch& match)>;
 
+/// Optional predicate queried inside the hook proc only after a bound
+/// chord matches. When it returns `true`, the hook proc passes the
+/// keystroke through untouched to the foreground application instead of
+/// swallowing it as a host hotkey (used for native/browser fullscreen
+/// remote-desktop sessions). Must be fast, lock-free, and non-throwing.
+using HookPassthroughPredicate = std::function<bool()>;
+
 /// RAII wrapper around `SetWindowsHookEx(WH_KEYBOARD_LL, ...)`. Only
 /// one instance may be active per process; the hook proc looks the
 /// active instance up via a static atomic so the C-ABI callback can
@@ -135,7 +142,11 @@ public:
     /// `std::runtime_error` if `SetWindowsHookEx` fails or another
     /// instance is already active. `table` and `sink` are borrowed and
     /// must outlive the hook.
-    LowLevelKeyboardHook(KeyboardHookTable& table, HookEventSink sink);
+    LowLevelKeyboardHook(
+        KeyboardHookTable& table,
+        HookEventSink sink,
+        HookPassthroughPredicate should_passthrough = {}
+    );
 
     ~LowLevelKeyboardHook();
 
@@ -155,6 +166,7 @@ private:
     HHOOK m_hook{};
     KeyboardHookTable& m_table;
     HookEventSink m_sink;
+    HookPassthroughPredicate m_should_passthrough;
     /// Tracks which virtual keys are currently considered "still
     /// pressed" by us so a subsequent key-down on the same VK is
     /// treated as auto-repeat. WH_KEYBOARD_LL does not flag autorepeat

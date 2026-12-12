@@ -177,7 +177,19 @@ when Windows behavior forces a new invariant.
   message window is destroyed.
 - Only the active binding mode's hotkeys are registered. Bare mode-local keys
   are therefore global only while that mode is active.
-- A future low-level keyboard hook must preserve the same command/event seam.
+- The low-level keyboard hook (`WH_KEYBOARD_LL`) preserves the same
+  command/event seam.
+- While the foreground window is in native borderless fullscreen (for example,
+  a browser fullscreen RDP session or a fullscreen game), the low-level
+  keyboard hook passes bound chords through to Windows instead of swallowing
+  them. The core policy `should_passthrough_hotkeys_to_fullscreen` decides
+  passthrough from platform-neutral facts: the window is not a desktop/shell
+  window, has neither `WS_CAPTION` nor `WS_THICKFRAME`, did not have its chrome
+  stripped by Yucca, and covers either the full monitor rectangle or (when
+  previously observed with a caption or in Yucca fullscreen) the monitor work
+  area. The Win32 hook predicate runs inline on the message-pump thread and
+  must remain lock-free and allocation-free so re-entrant hook dispatch cannot
+  deadlock or hit `LowLevelHooksTimeout`.
 
 ## Classification
 
