@@ -247,17 +247,23 @@ public:
         };
     }
 
-    /// Async-demote `WS_EX_TOPMOST` so a tabbed/stacked sibling stops occluding
-    /// the focused sibling at the shared rect; no-op when not currently topmost.
-    /// Returns true when the SetWindowPos call was successfully posted.
-    [[nodiscard]] bool demote_topmost_if_set() const noexcept
+    /// Returns true when the window currently has `WS_EX_TOPMOST` set.
+    [[nodiscard]] bool is_topmost() const noexcept
     {
         if(!valid_for_action())
         {
             return false;
         }
-        const LONG_PTR ex_style = GetWindowLongPtrW(m_window, GWL_EXSTYLE);
-        if((ex_style & WS_EX_TOPMOST) == 0)
+        const auto ex_style = static_cast<ULONG_PTR>(GetWindowLongPtrW(m_window, GWL_EXSTYLE));
+        return (ex_style & static_cast<ULONG_PTR>(WS_EX_TOPMOST)) != 0;
+    }
+
+    /// Async-demote `WS_EX_TOPMOST` while keeping an active tiled window in
+    /// the non-topmost band (below Yucca's topmost tab-bar and focus-border
+    /// overlays). No-op when not currently topmost.
+    [[nodiscard]] bool demote_topmost_if_set() const noexcept
+    {
+        if(!is_topmost())
         {
             return false;
         }
@@ -274,9 +280,54 @@ public:
         return ok != FALSE;
     }
 
-    /// Async-restore `WS_EX_TOPMOST` after a prior `demote_topmost_if_set` so
-    /// genuine topmost apps (Teams compact view, video PiP) regain it on leaving
-    /// the tabbed group.
+    /// Async-sink a hidden tabbed/stacked sibling to the bottom of the
+    /// Z-order. Win32 `HWND_BOTTOM` atomically clears `WS_EX_TOPMOST` (when
+    /// set) and places the window behind every visible sibling, avoiding the
+    /// `HWND_NOTOPMOST` race that promotes a demoted topmost window directly
+    /// on top of the newly focused sibling.
+    [[nodiscard]] bool lower_to_bottom() const noexcept
+    {
+        if(!valid_for_action())
+        {
+            return false;
+        }
+        const BOOL ok = SetWindowPos(
+            m_window,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING
+                | SWP_ASYNCWINDOWPOS
+        );
+        return ok != FALSE;
+    }
+
+    /// Async-raise a visible window to the top of the non-topmost Z-order
+    /// without changing OS foreground or triggering `EVENT_SYSTEM_FOREGROUND`.
+    [[nodiscard]] bool raise_without_activate() const noexcept
+    {
+        if(!valid_for_action())
+        {
+            return false;
+        }
+        const BOOL ok = SetWindowPos(
+            m_window,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING
+                | SWP_ASYNCWINDOWPOS
+        );
+        return ok != FALSE;
+    }
+
+    /// Async-restore `WS_EX_TOPMOST` after a prior demotion so genuine topmost
+    /// apps (Teams compact view, video PiP) regain it on leaving the collapsed
+    /// group.
     [[nodiscard]] bool restore_topmost() const noexcept
     {
         if(!valid_for_action())
@@ -541,6 +592,12 @@ public:
         if(foreground == m_window || GetAncestor(foreground, GA_ROOT) == m_window
            || GetAncestor(foreground, GA_ROOTOWNER) == m_window)
         {
+            // Even when the OS already considers this window foreground (for
+            // instance after Microsoft Teams activates a shared window while
+            // staying visually on top of it), raise it to the top of the
+            // non-topmost band. `SWP_NOACTIVATE` avoids re-firing
+            // `EVENT_SYSTEM_FOREGROUND` and preserves child-pane focus.
+            static_cast<void>(raise_without_activate());
             yucca::logging::log("nw.focus", "skip=ancestor_guard");
             return {};
         }

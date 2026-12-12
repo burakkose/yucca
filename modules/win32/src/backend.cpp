@@ -139,6 +139,28 @@ constexpr UINT chromium_foreground_pump_interval_ms = 100;
 /// `EnumWindows` on the interactive event path.
 constexpr UINT_PTR window_audit_timer_id = 0x70616E52; // "panR"
 constexpr UINT window_audit_interval_ms = 1000;
+
+/// Returns true when `candidate` sits higher in the OS Z-order than `target`.
+/// Walks `GW_HWNDNEXT` downward from `candidate` with a hard step cap so a
+/// mutating top-level window list can never loop unboundedly.
+[[nodiscard]] bool is_above_in_z_order(HWND candidate, HWND target) noexcept
+{
+    if(candidate == nullptr || target == nullptr || candidate == target)
+    {
+        return false;
+    }
+    auto* cursor = GetWindow(candidate, GW_HWNDNEXT);
+    constexpr int max_steps = 512;
+    for(int step = 0; cursor != nullptr && step < max_steps; ++step)
+    {
+        if(cursor == target)
+        {
+            return true;
+        }
+        cursor = GetWindow(cursor, GW_HWNDNEXT);
+    }
+    return false;
+}
 /// Total time a moved window stays under FLASHW_STOP supervision after a
 /// cross-desktop move. Windows' "wants attention" treatment is queued
 /// asynchronously by the shell and frequently lands 100-400 ms after the
@@ -1242,22 +1264,110 @@ struct Win32Backend::Impl final
         hidden_by_layout.erase(placement.window.value());
     }
 
-    /// Demote/restore `WS_EX_TOPMOST` based on placement visibility, idempotent
-    /// across passes so a re-asserted topmost on a hidden tabbed sibling gets
-    /// re-demoted. Called from both the `already_applied` skip path and the
-    /// main visible/hidden branches in `apply_layout`.
-    void maintain_topmost(const core::Placement& placement, const NativeWindow& window)
+    /// Resolves the currently active visible focused HWND (or the first visible
+    /// active-workspace HWND if none is marked focused) from
+    /// `applied_placements`.
+    [[nodiscard]] HWND active_visible_focused_handle()
     {
-        if(is_hidden_by_virtual_desktop(placement.window))
+        std::optional<core::WindowId> candidate_id;
         {
-            return;
+            const std::scoped_lock lock{placement_mutex};
+            for(const auto& [_, placement] : applied_placements)
+            {
+                if(!placement.visible || placement.minimized)
+                {
+                    continue;
+                }
+                if(placement.focused)
+                {
+                    candidate_id = placement.window;
+                    break;
+                }
+                if(!candidate_id)
+                {
+                    candidate_id = placement.window;
+                }
+            }
         }
-        if(placement.minimized)
+        if(!candidate_id)
         {
-            return;
+            return nullptr;
+        }
+        const auto native = windows.resolve(*candidate_id);
+        return native ? native->native_handle() : nullptr;
+    }
+
+    enum class HiddenSiblingLowering : std::uint8_t
+    {
+        topmost_only,
+        topmost_and_occluding,
+    };
+
+    struct CollapsedZOrderContext final
+    {
+        HWND active_visible_window{nullptr};
+        bool workspace_has_hidden_siblings{false};
+        bool was_hidden_before{false};
+    };
+
+    [[nodiscard]] bool was_applied_hidden_sibling(core::WindowId window)
+    {
+        const std::scoped_lock lock{placement_mutex};
+        const auto it = applied_placements.find(window.value());
+        if(it == applied_placements.end())
+        {
+            return false;
+        }
+        return !it->second.visible && !it->second.minimized
+            && !hidden_by_virtual_desktop.contains(window.value());
+    }
+
+    /// Keeps collapsed (tabbed/stacked/behind-fullscreen) sibling Z-order sane.
+    ///
+    /// Hidden siblings stay `WS_VISIBLE` so WGC/Teams screen sharing continues
+    /// to capture them and a daemon crash never strands invisible windows.
+    /// Sending topmost hidden siblings to `HWND_BOTTOM` atomically clears
+    /// `WS_EX_TOPMOST` and places them behind every visible sibling without
+    /// racing ahead of the newly focused window (unlike `HWND_NOTOPMOST`,
+    /// which promotes a topmost window to the top of the non-topmost band).
+    ///
+    /// Non-topmost outgoing siblings are NOT sent to `HWND_BOTTOM` before the
+    /// incoming active window is raised; raising the active window first avoids
+    /// flashing a third stacked sibling or the desktop mid-transition. Already-
+    /// hidden siblings that intruded above the active window are queued into
+    /// `post_raise_occluding` and lowered only after the active window rises.
+    ///
+    /// Restoration of `WS_EX_TOPMOST` is deferred while the active workspace
+    /// still has hidden layout siblings, and an active tiled window inside a
+    /// collapsed container (`placement.tab_bar` set) is kept non-topmost so it
+    /// cannot paint over `TabBarOverlay`/`FocusBorderOverlay` or race ahead of
+    /// siblings on the next focus switch.
+    bool maintain_collapsed_z_order(
+        const core::Placement& placement,
+        const NativeWindow& window,
+        const CollapsedZOrderContext& context,
+        std::vector<NativeWindow>& post_raise_occluding
+    )
+    {
+        if(is_hidden_by_virtual_desktop(placement.window) || placement.minimized)
+        {
+            return false;
         }
         if(placement.visible)
         {
+            if(placement.tab_bar.has_value())
+            {
+                if(window.demote_topmost_if_set())
+                {
+                    const std::scoped_lock lock{placement_mutex};
+                    demoted_topmost.insert(placement.window.value());
+                }
+                return false;
+            }
+            if(context.workspace_has_hidden_siblings)
+            {
+                return false;
+            }
             bool needs_restore = false;
             {
                 const std::scoped_lock lock{placement_mutex};
@@ -1267,12 +1377,118 @@ struct Win32Backend::Impl final
             {
                 static_cast<void>(window.restore_topmost());
             }
-            return;
+            return false;
         }
-        if(window.demote_topmost_if_set())
+
+        const bool was_topmost = window.is_topmost();
+        if(was_topmost)
+        {
+            const bool lowered = window.lower_to_bottom();
+            if(lowered)
+            {
+                const std::scoped_lock lock{placement_mutex};
+                demoted_topmost.insert(placement.window.value());
+            }
+            return lowered;
+        }
+
+        if(context.was_hidden_before && context.active_visible_window != nullptr
+           && is_above_in_z_order(window.native_handle(), context.active_visible_window))
+        {
+            post_raise_occluding.push_back(window);
+        }
+        return false;
+    }
+
+    /// Checks every active-workspace hidden-by-layout sibling and sinks any
+    /// sibling that re-asserted `WS_EX_TOPMOST`, and (when `mode` is
+    /// `topmost_and_occluding`) any non-topmost sibling still above
+    /// `target_window`.
+    void enforce_hidden_siblings_behind(HWND target_window, HiddenSiblingLowering mode)
+    {
+        std::vector<core::WindowId> hidden_ids;
         {
             const std::scoped_lock lock{placement_mutex};
-            demoted_topmost.insert(placement.window.value());
+            for(const auto& [_, placement] : applied_placements)
+            {
+                if(placement.visible || placement.minimized
+                   || hidden_by_virtual_desktop.contains(placement.window.value()))
+                {
+                    continue;
+                }
+                hidden_ids.push_back(placement.window);
+            }
+        }
+        if(hidden_ids.empty())
+        {
+            return;
+        }
+        if(target_window == nullptr)
+        {
+            target_window = active_visible_focused_handle();
+        }
+        for(const auto id : hidden_ids)
+        {
+            const auto native = windows.resolve(id);
+            if(!native || native->native_handle() == target_window)
+            {
+                continue;
+            }
+            const bool was_topmost = native->is_topmost();
+            const bool occludes = mode == HiddenSiblingLowering::topmost_and_occluding
+                               && target_window != nullptr
+                               && is_above_in_z_order(native->native_handle(), target_window);
+            if(!was_topmost && !occludes)
+            {
+                continue;
+            }
+            if(native->lower_to_bottom() && was_topmost)
+            {
+                const std::scoped_lock lock{placement_mutex};
+                demoted_topmost.insert(id.value());
+            }
+        }
+    }
+
+    /// Fast single-window Z-order repair for `EVENT_OBJECT_SHOW` and
+    /// `EVENT_OBJECT_LOCATIONCHANGE`: if `window` is a hidden active-workspace
+    /// sibling that gained `WS_EX_TOPMOST` or rose above the focused visible
+    /// window, sink it immediately to `HWND_BOTTOM`.
+    void lower_if_hidden_sibling_occluding(HWND window)
+    {
+        const auto id = windows.known_id_for(window);
+        if(!id)
+        {
+            return;
+        }
+        bool is_hidden_sibling = false;
+        {
+            const std::scoped_lock lock{placement_mutex};
+            if(const auto it = applied_placements.find(id->value()); it != applied_placements.end())
+            {
+                const auto& placement = it->second;
+                is_hidden_sibling = !placement.visible && !placement.minimized
+                                 && !hidden_by_virtual_desktop.contains(id->value());
+            }
+        }
+        if(!is_hidden_sibling)
+        {
+            return;
+        }
+        const NativeWindow native{window};
+        // NOLINTNEXTLINE(misc-misplaced-const) -- opaque HWND
+        const HWND active_target = active_visible_focused_handle();
+        const bool was_topmost = native.is_topmost();
+        const bool occludes = active_target != nullptr && active_target != window
+                           && is_above_in_z_order(window, active_target);
+        if(!was_topmost && !occludes)
+        {
+            return;
+        }
+        if(native.lower_to_bottom() && was_topmost)
+        {
+            const std::scoped_lock lock{placement_mutex};
+            demoted_topmost.insert(id->value());
         }
     }
 
@@ -2855,6 +3071,10 @@ struct Win32Backend::Impl final
             }
             if(message == WM_TIMER && word_param == window_audit_timer_id)
             {
+                self->enforce_hidden_siblings_behind(
+                    nullptr,
+                    HiddenSiblingLowering::topmost_and_occluding
+                );
                 static_cast<void>(self->enqueue(core::ReconcileRequestedEvent{}));
                 return 0;
             }
@@ -2939,6 +3159,10 @@ struct Win32Backend::Impl final
             if(event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW
                || event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_UNCLOAKED)
             {
+                if(event == EVENT_OBJECT_SHOW)
+                {
+                    self->lower_if_hidden_sibling_occluding(window);
+                }
                 self->enqueue_discovered_window(window);
                 return;
             }
@@ -2954,6 +3178,7 @@ struct Win32Backend::Impl final
 
             if(event == EVENT_OBJECT_LOCATIONCHANGE)
             {
+                self->lower_if_hidden_sibling_occluding(window);
                 // Refresh the focus-border overlay strips to match
                 // the window's current on-screen rect BEFORE branching
                 // on the maximize / snap-back paths. This is the
@@ -3821,18 +4046,35 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
     // window's actual rect drifts (e.g., browser HTML5 fullscreen
     // that beat the snap-back race).
     std::optional<core::WindowId> focused_window;
+    bool workspace_has_hidden_siblings = false;
+    HWND active_visible_focused_hwnd = nullptr;
     HWND active_fullscreen_hwnd = nullptr;
     for(const auto& placement : placements)
     {
-        if(placement.visible && !placement.minimized && placement.fullscreen)
+        if(!placement.visible && !placement.minimized
+           && !m_impl->is_hidden_by_virtual_desktop(placement.window))
+        {
+            workspace_has_hidden_siblings = true;
+            continue;
+        }
+        if(placement.visible && !placement.minimized)
         {
             if(const auto resolved = m_impl->windows.resolve(placement.window))
             {
-                active_fullscreen_hwnd = resolved->native_handle();
+                if(placement.focused || active_visible_focused_hwnd == nullptr)
+                {
+                    active_visible_focused_hwnd = resolved->native_handle();
+                }
+                if(placement.fullscreen)
+                {
+                    active_fullscreen_hwnd = resolved->native_handle();
+                }
             }
         }
     }
     m_impl->fullscreen_placement_handle.store(active_fullscreen_hwnd, std::memory_order_release);
+    bool any_hidden_lowered = false;
+    std::vector<NativeWindow> post_raise_occluding_hidden;
 
     for(std::size_t index = 0; index < placements.size(); ++index)
     {
@@ -3848,6 +4090,9 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             continue;
         }
 
+        const bool was_hidden_before =
+            !placement.visible && m_impl->was_applied_hidden_sibling(placement.window);
+
         if(!options.force && m_impl->already_applied(placement))
         {
             if(!placement.minimized && m_impl->is_hidden_by_virtual_desktop(placement.window))
@@ -3858,9 +4103,22 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
             {
                 m_impl->remember_placement(placement, true);
             }
-            // Topmost demotion is not placement-equality state, so apps can
-            // re-assert WS_EX_TOPMOST without changing any placement field.
-            m_impl->maintain_topmost(placement, *window);
+            // Topmost and Z-order are not placement-equality state, so apps
+            // can re-assert WS_EX_TOPMOST or raise themselves without
+            // changing any placement field.
+            if(m_impl->maintain_collapsed_z_order(
+                   placement,
+                   *window,
+                   Impl::CollapsedZOrderContext{
+                       .active_visible_window = active_visible_focused_hwnd,
+                       .workspace_has_hidden_siblings = workspace_has_hidden_siblings,
+                       .was_hidden_before = was_hidden_before,
+                   },
+                   post_raise_occluding_hidden
+               ))
+            {
+                any_hidden_lowered = true;
+            }
             if(placement.visible && placement.focused)
             {
                 // Same rationale as the deferred-apply path below: use
@@ -3884,9 +4142,19 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
         if(placement.visible)
         {
-            // Restore topmost before the deferred batch (which uses SWP_NOZORDER)
-            // so the window ends up at its rect AND topmost in one apply pass.
-            m_impl->maintain_topmost(placement, *window);
+            // Restore or demote topmost before the deferred batch (which uses
+            // SWP_NOZORDER) so the window ends up at its rect AND in the right
+            // Z-order band in one apply pass.
+            static_cast<void>(m_impl->maintain_collapsed_z_order(
+                placement,
+                *window,
+                Impl::CollapsedZOrderContext{
+                    .active_visible_window = active_visible_focused_hwnd,
+                    .workspace_has_hidden_siblings = workspace_has_hidden_siblings,
+                    .was_hidden_before = false,
+                },
+                post_raise_occluding_hidden
+            ));
             // Enforce chrome BEFORE prepare_visible_placement so the
             // DWM extended-frame compensation that m_prepare*placement
             // performs reads the post-strip geometry. If we stripped
@@ -3936,7 +4204,19 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
 
         const auto attempt = window->apply_hidden(placement.minimized);
         m_impl->remember_placement(placement, attempt.applied);
-        m_impl->maintain_topmost(placement, *window);
+        if(m_impl->maintain_collapsed_z_order(
+               placement,
+               *window,
+               Impl::CollapsedZOrderContext{
+                   .active_visible_window = active_visible_focused_hwnd,
+                   .workspace_has_hidden_siblings = workspace_has_hidden_siblings,
+                   .was_hidden_before = was_hidden_before,
+               },
+               post_raise_occluding_hidden
+           ))
+        {
+            any_hidden_lowered = true;
+        }
         results[index] = platform::PlacementResult{
             .window = placement.window,
             .applied = attempt.applied,
@@ -4139,6 +4419,22 @@ std::expected<std::vector<platform::PlacementResult>, platform::BackendError> Wi
         static_cast<void>(Impl::force_chromium_compositor_resync(hwnd, target));
     }
 
+    if(workspace_has_hidden_siblings && active_visible_focused_hwnd != nullptr
+       && (any_hidden_lowered || !deferred.empty() || options.force
+           || !post_raise_occluding_hidden.empty()))
+    {
+        // Raise the active visible leaf above any collapsed siblings that
+        // remain `WS_VISIBLE` at the shared rect. Uses `SWP_NOACTIVATE` so
+        // OS-driven focus transitions (`foreground_already_changed == true`)
+        // still surface the newly active window without re-firing
+        // `EVENT_SYSTEM_FOREGROUND`.
+        static_cast<void>(NativeWindow{active_visible_focused_hwnd}.raise_without_activate());
+    }
+    for(const auto& occluding : post_raise_occluding_hidden)
+    {
+        static_cast<void>(occluding.lower_to_bottom());
+    }
+
     if(focused_rectangle)
     {
         m_impl->focus_border.show(*focused_rectangle, focused_border_width);
@@ -4252,7 +4548,20 @@ std::expected<void, platform::BackendError> Win32Backend::focus_window(core::Win
     const HWND previous_fg = GetForegroundWindow();
     const auto previous_id = m_impl->id_for_window(previous_fg);
 
+    // Demote any topmost hidden sibling first so it cannot sit in a higher
+    // Z-order band above the target window during activation, then push focus
+    // synchronously, and finally sink any non-topmost hidden sibling that
+    // still occludes the target afterward (avoiding a mid-transition flash of
+    // another stacked sibling or the desktop).
+    m_impl->enforce_hidden_siblings_behind(
+        native->native_handle(),
+        Impl::HiddenSiblingLowering::topmost_only
+    );
     auto result = native->focus();
+    m_impl->enforce_hidden_siblings_behind(
+        native->native_handle(),
+        Impl::HiddenSiblingLowering::topmost_and_occluding
+    );
     yucca::logging::log("bk.focus_window.exit", "ok={}", result ? 1 : 0);
     if(result && previous_id && previous_id->value() != window.value())
     {

@@ -104,18 +104,39 @@ std::expected<void, RuntimeError> WindowManagerController<Backend>::handle_event
                     remember_cross_workspace_focus(focused.window);
                     return {};
                 }
-                // Foreground-echo guard: if the layout already
-                // considers this window focused on the active
-                // workspace, no model update is necessary and -- for
-                // the tab-strip path -- re-issuing
-                // `backend.focus_window` would call
-                // `SetForegroundWindow` on the same tree, which can
-                // synthesize another `EVENT_SYSTEM_FOREGROUND` on a
-                // child HWND and feed back into this handler. Drop the
-                // redundant event so the loop cannot start.
+                // Foreground-echo guard: when the OS hook reports that
+                // foreground moved to the window our layout already
+                // considers focused, no model or backend update is
+                // needed (re-issuing `focus_window` here would risk a
+                // foreground-echo storm).
+                //
+                // When `foreground_already_changed` is `false` (an
+                // explicit user click on the stacked/tabbed bar), force
+                // a layout reapply and re-push `focus_window` even if
+                // the layout already considers the window focused. This
+                // recovers from an occluding sibling (such as Microsoft
+                // Teams raising itself while sharing a stacked window)
+                // so clicking the window's bar entry always resurfaces
+                // it.
                 if(m_layout.focused_window() == focused.window)
                 {
-                    yucca::logging::log("ctrl.focus_event", "skip=already_focused");
+                    if(focused.foreground_already_changed)
+                    {
+                        yucca::logging::log("ctrl.focus_event", "skip=already_focused");
+                        return {};
+                    }
+                    yucca::logging::log(
+                        "ctrl.focus_event",
+                        "reassert_already_focused window={}",
+                        focused.window.value()
+                    );
+                    auto applied = apply_current_layout(true);
+                    if(!applied)
+                    {
+                        yucca::logging::log("ctrl.focus_event", "skip=reassert_apply_failed");
+                        return applied;
+                    }
+                    static_cast<void>(m_backend.focus_window(focused.window));
                     return {};
                 }
                 if(!m_layout.focus_window(focused.window))

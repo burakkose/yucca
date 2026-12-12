@@ -4070,3 +4070,70 @@ YUCCA_TEST(runtime_defaults_focus_border_color_to_red_when_unset)
 
     std::filesystem::remove(config_path);
 }
+
+YUCCA_TEST(runtime_tab_bar_click_on_already_focused_stacked_window_reasserts_layout_and_focus)
+{
+    const auto config_path = unique_config_path("yucca-runtime-stacked-reassert-test");
+    write_config(config_path, "bindsym Mod1+s layout stacking\n");
+
+    FakeBackend backend;
+    std::ostringstream diagnostics;
+    WindowManagerController controller{backend, options_for(config_path), diagnostics};
+    YUCCA_EXPECT_TRUE(controller.initialize().has_value());
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              HotkeyPressedEvent{
+                                  .binding = "Mod1+s",
+                                  .foreground_window = second_runtime_window,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_EQ(controller.layout().focused_window(), second_runtime_window);
+
+    // An OS foreground echo for the already-focused window stays a no-op so
+    // it cannot feed a focus storm.
+    const int applies_before_echo = backend.state().apply_layout_count;
+    backend.state().focused_windows.clear();
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowFocusedEvent{
+                                  .window = second_runtime_window,
+                                  .foreground_already_changed = true,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_EQ(backend.state().apply_layout_count, applies_before_echo);
+    YUCCA_EXPECT_TRUE(backend.state().focused_windows.empty());
+
+    // An explicit click on the stacked bar (`foreground_already_changed == false`)
+    // for the already-focused window forces a layout reapply and calls
+    // `backend.focus_window` so an occluding sibling (such as Teams during
+    // window sharing) is sunk and the clicked window resurfaces.
+    backend.state().last_layout_force = false;
+    YUCCA_EXPECT_TRUE(controller
+                          .handle_event(
+                              WindowFocusedEvent{
+                                  .window = second_runtime_window,
+                                  .foreground_already_changed = false,
+                              }
+                          )
+                          .has_value());
+    YUCCA_EXPECT_EQ(backend.state().apply_layout_count, applies_before_echo + 1);
+    YUCCA_EXPECT_TRUE(backend.state().last_layout_force);
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.size(), std::size_t{1});
+    YUCCA_EXPECT_EQ(backend.state().focused_windows.front(), second_runtime_window);
+
+    // If the forced reapply fails, propagate the error and do not call focus_window.
+    backend.state().focused_windows.clear();
+    backend.state().fail_layout = true;
+    const auto failed = controller.handle_event(
+        WindowFocusedEvent{
+            .window = second_runtime_window,
+            .foreground_already_changed = false,
+        }
+    );
+    YUCCA_EXPECT_TRUE(!failed.has_value());
+    YUCCA_EXPECT_TRUE(backend.state().focused_windows.empty());
+
+    std::filesystem::remove(config_path);
+}

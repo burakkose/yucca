@@ -157,6 +157,26 @@ when Windows behavior forces a new invariant.
   commands apply that snapshot before `SetForegroundWindow`, and the overlay
   paints the new active segment synchronously on its owning pump thread so a
   busy WinEvent queue cannot leave the previous title highlighted.
+- Clicking a tabbed or stacked title bar for an already-focused window emits
+  `WindowFocusedEvent` with `foreground_already_changed == false`. The runtime
+  forces a layout reapply and calls `focus_window` so the user can bring back
+  a window that another app covered. OS foreground echoes set
+  `foreground_already_changed == true` and stay a no-op when logical focus is
+  unchanged.
+- Hidden siblings in a stacked or tabbed container remain `WS_VISIBLE` so
+  Windows Graphics Capture and screen-sharing apps (such as Microsoft Teams)
+  continue to capture them. While the active workspace has hidden layout
+  siblings, the backend sinks topmost hidden siblings to `HWND_BOTTOM` first,
+  keeps visible collapsed-container windows non-topmost so they cannot paint
+  over the tab bar or focus border overlays, raises the visible focused window
+  to `HWND_TOP` without activating it, and then sinks any remaining non-topmost
+  hidden sibling that still sits above the active window. Raising the active
+  window before sinking non-topmost siblings avoids flashing a third stacked
+  window or the desktop during stack transitions. `EVENT_OBJECT_SHOW`,
+  `EVENT_OBJECT_LOCATIONCHANGE`, and the one-second audit timer also lower any
+  hidden sibling that rises above the visible focused window. The backend
+  restores `WS_EX_TOPMOST` on previously topmost windows once the workspace has
+  no hidden layout siblings.
 - Win32 callbacks must not throw across the OS callback boundary. Callback code
   catches failures, emits diagnostics through safe channels, and queues typed
   events only through non-throwing enqueue paths.
