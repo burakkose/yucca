@@ -378,10 +378,12 @@ public:
             // which is a more reliable signal than OS foreground (OS
             // foreground can drift between the LOCATIONCHANGE that
             // detected the maximize and the eventual apply).
-            if(placement_is_focused)
-            {
-                static_cast<void>(ShowWindow(m_window, SW_RESTORE));
-            }
+            // Unfocused windows (for example windows that were already
+            // maximized when Yucca started) are restored with
+            // SW_SHOWNOACTIVATE so they can be tiled without taking focus.
+            static_cast<void>(
+                ShowWindow(m_window, placement_is_focused ? SW_RESTORE : SW_SHOWNOACTIVATE)
+            );
             if(IsZoomed(m_window) != FALSE)
             {
                 return PreparedPlacement{
